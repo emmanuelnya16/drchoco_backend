@@ -5,7 +5,6 @@ namespace App\Controller\Catalog;
 use App\Api\ApiJson;
 use App\Auth\Whatsapp\WhatsappConfig;
 use App\Settings\PublicSettingsProvider;
-use App\Wallet\CoinWallet;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\Routing\Attribute\Route;
@@ -15,6 +14,7 @@ use Symfony\Component\Routing\Attribute\Route;
  * un code marchand corrigé est vu aussitôt.
  * `whatsappLogin` : numéro à qui demander son code de connexion sur WhatsApp (WHATSAPP_OTP.md), ou null si ce n'est pas
  * possible (réglages Meta incomplets) : l'app propose alors seulement le code par SMS.
+ * `coins` : règles des MALOWS (App\Wallet\MalowRules), dans les réglages publics.
  */
 final class SettingsController
 {
@@ -23,8 +23,6 @@ final class SettingsController
     {
         return ApiJson::publicRevalidated($request, $settings->get() + [
             'whatsappLogin' => $whatsapp->isLoginReady() ? ['number' => (string) $whatsapp->businessNumber] : null,
-            // Portefeuille de pièces : valeur d'une pièce en FCFA et pièces offertes à la création du compte
-            'coins'         => ['valueFcfa' => CoinWallet::COIN_VALUE_FCFA, 'welcomeBonus' => CoinWallet::WELCOME_BONUS],
         ]);
     }
 }

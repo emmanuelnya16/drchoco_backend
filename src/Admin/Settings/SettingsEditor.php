@@ -13,6 +13,7 @@ use App\Entity\Admin;
 use App\Entity\AppSetting;
 use App\Repository\AppSettingRepository;
 use App\Settings\PublicSettingsProvider;
+use App\Wallet\MalowRules;
 use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 
@@ -121,6 +122,9 @@ final class SettingsEditor
         }
         if (\array_key_exists('shops', $body)) {
             $this->shops($next, $body['shops']);
+        }
+        if (\array_key_exists('coins', $body)) {
+            $this->coins($next, $body['coins']);
         }
 
         if ($this->errors !== []) {
@@ -487,6 +491,41 @@ final class SettingsEditor
         }
 
         return $text;
+    }
+
+    /**
+     * Montants des MALOWS (App\Wallet\MalowRules) : seules les clés envoyées changent. La valeur d'un MALOW (2 FCFA) et
+     * le délai entre deux bonus de partage (7 jours) ne se règlent pas.
+     *
+     * @param array<string, mixed> $next
+     */
+    private function coins(array &$next, mixed $coins): void
+    {
+        if (!\is_array($coins)) {
+            $this->errors['coins'] = 'Réglages des MALOWS invalides.';
+
+            return;
+        }
+        $labels = [
+            'welcomeBonus'          => ['Le bonus de bienvenue', 'MALOWS'],
+            'purchasePercent'       => ['Le pourcentage rendu sur chaque achat', '%'],
+            'referralSignupBonus'   => ['Le bonus à l’inscription d’un filleul', 'MALOWS'],
+            'referralPurchaseBonus' => ['Le bonus au premier achat d’un filleul', 'MALOWS'],
+            'shareBonus'            => ['Le bonus de partage', 'MALOWS'],
+        ];
+        $rules = MalowRules::fromSettings($next['coins'] ?? null)->toArray();
+        foreach ($labels as $key => [$label, $unit]) {
+            if (!\array_key_exists($key, $coins)) {
+                continue;
+            }
+            [$min, $max] = MalowRules::LIMITS[$key];
+            $message = sprintf('%s doit être compris entre %d et %s %s.', $label, $min, number_format($max, 0, ',', "\u{202F}"), $unit);
+            $value = $this->integer($coins[$key], "coins.$key", $min, $max, $message);
+            if ($value !== null) {
+                $rules[$key] = $value;
+            }
+        }
+        $next['coins'] = $rules;
     }
 
     /** Nombre entier (les décimales sont arrondies) dans l'intervalle ; null si refusé. */

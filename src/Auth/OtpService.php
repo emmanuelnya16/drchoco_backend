@@ -165,7 +165,7 @@ final class OtpService
      *
      * @throws ApiException 403, 410, 422 ou 429
      */
-    public function verify(string $phone, string $code, Request $request): array
+    public function verify(string $phone, string $code, Request $request, ?string $referralCode = null): array
     {
         // Codes faux, expirés ou verrouillés : 30 au plus en 10 min par adresse IP (une connexion réussie ne compte
         // pas). Une seule machine ne peut pas sonder ni verrouiller les numéros des clients à la chaîne.
@@ -176,14 +176,14 @@ final class OtpService
         $ipLock->acquire(true);
 
         try {
-            return $this->verifyCode($phone, $code, $request, $this->verifyIpLimiter->create($ipKey));
+            return $this->verifyCode($phone, $code, $request, $this->verifyIpLimiter->create($ipKey), $referralCode);
         } finally {
             $ipLock->release();
         }
     }
 
     /** @return array{user: User, isNewUser: bool, welcomeCoins: int, accessToken: string, cookie: Cookie} */
-    private function verifyCode(string $phone, string $code, Request $request, LimiterInterface $verifyLimiter): array
+    private function verifyCode(string $phone, string $code, Request $request, LimiterInterface $verifyLimiter, ?string $referralCode = null): array
     {
         $check = $verifyLimiter->consume(0); // lecture seule : aucun jeton pris
         if ($check->getRemainingTokens() <= 0) {
@@ -232,7 +232,7 @@ final class OtpService
             // Compte créé au besoin, jeton d'accès (JWT lexik, configuration inchangée) et session longue (cookie
             // httpOnly, 90 jours) : même fin que la connexion par WhatsApp.
             try {
-                $opened = $this->loginOpener->open($phone, $now, $request);
+                $opened = $this->loginOpener->open($phone, $now, $request, $referralCode);
             } catch (ApiException $blocked) {
                 // Compte suspendu : le code est consommé quand même.
                 $this->em->flush();

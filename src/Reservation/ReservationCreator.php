@@ -103,10 +103,10 @@ final class ReservationCreator
             }
         }
 
-        // Pièces du portefeuille (« Utiliser mes pièces ») : réduction sur les articles, solde revérifié sous verrou
+        // Pièces du portefeuille (« Utiliser mes MALOWS ») : réduction sur les articles, solde revérifié sous verrou
         $useCoins = $body['useCoins'] ?? false;
         if (!\is_bool($useCoins)) {
-            throw ApiException::validation(['useCoins' => 'Choix des pièces invalide.'], 'La demande est incomplète : rechargez la page puis réessayez.');
+            throw ApiException::validation(['useCoins' => 'Choix des MALOWS invalide.'], 'La demande est incomplète : rechargez la page puis réessayez.');
         }
         $plan['amounts'] = $this->amounts($lines, $found, (int) $plan['fee'], $useCoins ? $user->getCoins() : 0);
         $this->assertExpectedTotal($body, $plan['amounts'], $lines, $found);
@@ -155,7 +155,7 @@ final class ReservationCreator
             return ['reservation' => $replay, 'replayed' => true];
         }
         if ($plan['amounts']['coinsUsed'] > $balance) {
-            throw new ApiException(409, 'COINS_CHANGED', 'Votre solde de pièces a changé. Vérifiez votre réservation puis confirmez à nouveau.', ['coins' => $balance]);
+            throw new ApiException(409, 'COINS_CHANGED', 'Votre solde de MALOWS a changé. Vérifiez votre réservation puis confirmez à nouveau.', ['coins' => $balance]);
         }
         // Sous le verrou du client : le compte est juste même avec des demandes en parallèle.
         $this->assertWithinOpenLimits($user, $lines, $now);

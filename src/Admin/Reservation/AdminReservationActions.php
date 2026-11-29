@@ -16,6 +16,7 @@ use App\Repository\ReservationRepository;
 use App\Reservation\DeliveryOptions;
 use App\Reservation\ReservationLifecycle;
 use App\Reservation\ReservationNotifier;
+use App\Wallet\CoinWallet;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\Request;
 
@@ -52,6 +53,7 @@ final class AdminReservationActions
         private readonly DeliveryOptions $delivery,
         private readonly AuditLog $audit,
         private readonly EntityManagerInterface $em,
+        private readonly CoinWallet $wallet,
     ) {}
 
     /** Réservation visible par ce membre de l'équipe ; sinon 404 (jamais 403 : on ne révèle pas qu'elle existe). */
@@ -169,6 +171,10 @@ final class AdminReservationActions
                 throw $this->invalidStatus($r, 'Cette étape n’est pas possible depuis le statut actuel de la réservation.');
             }
             $r->record($status, Reservation::ACTOR_SHOP, $note ?? $this->stepNote($r, $status), $now, $admin);
+            if ($r->isFinal()) {
+                // Retirée ou livrée : MALOWS de l'achat pour le client, et de son parrain au premier achat
+                $this->wallet->rewardCompletedReservation($r, $now);
+            }
 
             return true;
         });

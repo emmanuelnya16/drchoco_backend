@@ -16,6 +16,8 @@ use Symfony\Component\Validator\Constraints as Assert;
  */
 #[ORM\Entity(repositoryClass: UserRepository::class)]
 #[ORM\Table(name: 'users')]
+#[ORM\UniqueConstraint(name: 'uniq_users_referral_code', columns: ['referral_code'])]
+#[ORM\Index(name: 'idx_users_referred_by', columns: ['referred_by_id'])]
 #[ORM\HasLifecycleCallbacks]
 class User implements UserInterface
 {
@@ -55,9 +57,18 @@ class User implements UserInterface
     #[ORM\Column(type: 'datetime_immutable', nullable: true)]
     private ?\DateTimeImmutable $lastLoginAt = null;
 
-    // Portefeuille de pièces (App\Wallet\CoinWallet) : solde, l'historique est dans coin_movements.
+    // Portefeuille de MALOWS (App\Wallet\CoinWallet) : solde, l'historique est dans coin_movements.
     #[ORM\Column(type: 'integer', options: ['default' => 0])]
     private int $coins = 0;
+
+    // Parrainage (App\Wallet\ReferralCodes) : code du lien à partager, créé à la première ouverture du portefeuille.
+    #[ORM\Column(name: 'referral_code', type: 'string', length: 12, nullable: true)]
+    private ?string $referralCode = null;
+
+    // Parrain : client dont le lien a servi à créer ce compte.
+    #[ORM\ManyToOne(targetEntity: self::class)]
+    #[ORM\JoinColumn(name: 'referred_by_id', nullable: true, onDelete: 'SET NULL')]
+    private ?User $referredBy = null;
 
     public function __construct(?\DateTimeImmutable $createdAt = null)
     {
@@ -111,4 +122,8 @@ class User implements UserInterface
     public function getCoins(): int { return $this->coins; }
     /** Seulement par App\Wallet\CoinWallet, qui garde l'historique. */
     public function setCoins(int $v): static { $this->coins = max(0, $v); return $this; }
+
+    public function getReferralCode(): ?string { return $this->referralCode; }
+    public function getReferredBy(): ?User { return $this->referredBy; }
+    public function setReferredBy(?User $v): static { $this->referredBy = $v; return $this; }
 }

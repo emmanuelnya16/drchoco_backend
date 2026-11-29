@@ -5,6 +5,7 @@ namespace App\Settings;
 use App\Catalog\ShopCity;
 use App\Entity\AppSetting;
 use App\Repository\AppSettingRepository;
+use App\Wallet\MalowRules;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 
 /**
@@ -29,6 +30,12 @@ final class PublicSettingsProvider
         $stored = $this->settings->find(AppSetting::PUBLIC)?->getValue();
 
         return $this->normalize($stored ?? $this->defaults());
+    }
+
+    /** Règles des MALOWS (portefeuille client), réglables dans l'administration. */
+    public function malowRules(): MalowRules
+    {
+        return MalowRules::fromSettings($this->settings->find(AppSetting::PUBLIC)?->getValue()['coins'] ?? null);
     }
 
     /** @return array<string, mixed> valeurs de départ (fichier de données) */
@@ -147,6 +154,8 @@ final class PublicSettingsProvider
             ],
             // Une boutique par ville (P5) : retrait en boutique et livraison à domicile dans sa ville.
             'shops' => $this->shops($s, $shop),
+            // Portefeuille de MALOWS (App\Wallet\MalowRules) : valeur, bonus et règles de gain
+            'coins' => MalowRules::fromSettings($s['coins'] ?? null)->toArray(),
             // Ancien format (M1/M2), plus lu par l'app mais encore décrit par son type.
             'operators' => array_map(fn (array $op) => array_filter([
                 'code'          => $op['id'],

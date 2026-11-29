@@ -49,14 +49,17 @@ final class OtpController
             throw new ApiException(422, 'INVALID_OTP_CODE', 'Le code doit contenir 6 chiffres.');
         }
 
+        // Lien de parrainage par lequel le client est arrivé (facultatif ; compte pas encore créé seulement)
+        $referralCode = \is_string($body['referralCode'] ?? null) ? $body['referralCode'] : null;
+
         // Compte créé au besoin, jeton d'accès (JWT lexik, inchangé) et session longue (cookie httpOnly, 90 jours).
-        $result = $this->otp->verify($phone, $code, $request);
+        $result = $this->otp->verify($phone, $code, $request, $referralCode);
 
         $response = ApiJson::noStore([
             'accessToken' => $result['accessToken'],
             'user'        => $this->normalizer->user($result['user']),
             'isNewUser'   => $result['isNewUser'],
-            // Pièces offertes à la création du compte (0 sinon) : l'app fête l'arrivée du client
+            // MALOWS offerts à la création du compte (0 sinon) : l'app fête l'arrivée du client
             'welcomeCoins' => $result['welcomeCoins'],
         ]);
         $response->headers->setCookie($result['cookie']);

@@ -63,7 +63,7 @@ final class OtpTest extends AccountTestCase
         self::assertNotSame('', $data['accessToken']);
         self::assertTrue($data['isNewUser']);
         self::assertSame(['id', 'phone', 'createdAt', 'coins'], array_keys($data['user']), 'prénom, nom et ville omis tant qu’inconnus');
-        self::assertSame([100, 100], [$data['welcomeCoins'], $data['user']['coins']], 'pièces de bienvenue');
+        self::assertSame([1000, 1000], [$data['welcomeCoins'], $data['user']['coins']], 'MALOWS de bienvenue');
         self::assertIsString($data['user']['id']);
         self::assertSame(self::PHONE, $data['user']['phone']);
         self::assertSame(ApiDate::format($this->clock->now()), $data['user']['createdAt']);

@@ -87,6 +87,13 @@ Chaque heure : `php bin/console app:purge` (codes SMS et demandes WhatsApp de pl
 - Pièces **rendues** si la réservation expire ou est annulée (une seule fois, avec la remise en stock).
 - Solde : `users.coins` ; historique : table `coin_movements` (bienvenue, dépense, remboursement). Code : `src/Wallet/CoinWallet.php`. Migration `Version20261127200000`.
 
+## MALOWS : portefeuille, parrainage et partage (29/11/2026)
+
+- Les pièces deviennent des MALOWS : **1 MALOW = 2 FCFA** (au lieu de 1 pièce = 20 FCFA). La migration `Version20261129100000` multiplie par 10 les soldes, les mouvements et les pièces utilisées : chaque client garde la même valeur en FCFA. Nom technique `coins` conservé dans l'API.
+- Règles (`App\Wallet\MalowRules`, réglages publics `coins`, modifiables par le super admin via `PATCH /api/admin/settings { coins }`) : 1 000 à l'inscription, 2 % du prix des articles payé quand la réservation est retirée ou livrée, parrainage 50 à l'inscription du filleul puis 250 à son premier achat terminé, partage du lien 50 au plus une fois tous les 7 jours.
+- `GET /api/me/wallet` (solde, gains, dépenses, code de parrainage, filleuls, prochain bonus de partage, règles, 50 derniers mouvements) et `POST /api/me/wallet/share`. Code de parrainage (`users.referral_code`, 6 caractères) créé à la première ouverture du portefeuille ; `POST /api/auth/otp/verify` accepte `referralCode` (pris en compte à la création du compte seulement, `users.referred_by_id`).
+- Chaque gain n'est versé qu'une fois (`coin_movements.reward_key`, unique) ; le solde crédité est relu sous verrou.
+
 ## « J'ai bien reçu mon colis » (28/11/2026)
 
 - `POST /api/reservations/{ref}/received` (client) : colis prêt, remis à l'agence, en route ou déjà remis → date notée (`customer_received_at`, migration `Version20261128100000`). **Le statut ne change pas** : la boutique confirme toujours le retrait ou la livraison. Sans effet la seconde fois ; avant la remise : `422 RECEIPT_NOT_ALLOWED`.
