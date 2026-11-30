@@ -151,7 +151,8 @@ Trois rôles : **owner** (propriétaire) et **manager** (gérant) sont super adm
 ## Notifications push et chiffres de ventes (P7)
 
 - **Qui reçoit quoi** :
-  - l’équipe : nouvelle réservation (super admins et vendeurs concernés), preuve de paiement à vérifier (super admins), annulation par un client qui avait déjà payé (super admins) ;
+  - l’équipe (30/11/2026) : **chaque événement** d’une réservation, pour les super admins (propriétaire, gérants) et les vendeurs concernés, sauf le membre qui a fait l’action (« (par {nom}) » pour les autres) : nouvelle réservation, preuve reçue (« à vérifier » pour les super admins), rappel et expiration, annulation par le client ou la boutique, paiement validé ou rejeté, étapes du colis (préparation comprise), colis reçu selon le client, remboursement clos, note interne ;
+  - un téléphone de l’équipe reste abonné quand la session expire ou que l’app est fermée ; il est retiré par « Se déconnecter », un changement de mot de passe, un compte désactivé ou 30 jours sans ouvrir l’administration ;
   - le client : paiement validé ou rejeté (avec le motif et la nouvelle heure limite), colis prêt (avec la photo du colis), en route, livré ou retiré, réservation bientôt expirée (2 h avant), annulée par la boutique.
 - **Abonnement des appareils** : `POST /api/push/subscribe` et `/api/push/unsubscribe` (client ; le service worker peut renouveler l’abonnement avec le seul cookie de session), `POST /api/admin/push/subscribe` et `/api/admin/push/unsubscribe` (équipe). Seuls les services de push des navigateurs sont acceptés ; 10 appareils au plus par compte.
 - **Envoi** : chaque notification passe par une file d’attente en base, envoyée juste après la réponse, puis par la tâche `app:push:send` (nouveaux essais en cas d’erreur passagère ; appareil désabonné supprimé). Une panne d’envoi n’annule jamais une action.

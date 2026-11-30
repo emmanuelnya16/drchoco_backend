@@ -109,7 +109,7 @@ final class AdminReservationActions
 
         if ($changed) {
             $this->audit->record('payment.validated', $admin, ['ref' => $reservation->getRef(), 'total' => $reservation->getTotal(), 'manual' => $manual]);
-            $this->notifier->paymentValidated($reservation);
+            $this->notifier->paymentValidated($reservation, $admin);
         }
     }
 
@@ -147,7 +147,7 @@ final class AdminReservationActions
 
         if ($changed) {
             $this->audit->record('payment.rejected', $admin, ['ref' => $reservation->getRef(), 'total' => $reservation->getTotal(), 'reason' => $reason]);
-            $this->notifier->paymentRejected($reservation);
+            $this->notifier->paymentRejected($reservation, $admin);
         }
     }
 
@@ -180,7 +180,7 @@ final class AdminReservationActions
         });
 
         if ($changed) {
-            $this->notifier->statusChanged($reservation);
+            $this->notifier->statusChanged($reservation, $admin);
         }
     }
 
@@ -234,7 +234,7 @@ final class AdminReservationActions
         foreach ($previous as $path) {
             $this->storage->delete($path); // anciennes photos remplacées
         }
-        $this->notifier->statusChanged($reservation);
+        $this->notifier->statusChanged($reservation, $admin);
     }
 
     /** Annulation par la boutique (super admin) : articles remis en vente, motif affiché au client. */
@@ -254,7 +254,7 @@ final class AdminReservationActions
         }, commitOnError: true);
 
         $this->audit->record('reservation.cancelled', $admin, ['ref' => $reservation->getRef(), 'total' => $reservation->getTotal(), 'reason' => $reason, 'refundDue' => $reservation->isRefundDue()]);
-        $this->notifier->cancelledByShop($reservation);
+        $this->notifier->cancelledByShop($reservation, $admin);
     }
 
     /**
@@ -282,6 +282,7 @@ final class AdminReservationActions
 
         if ($changed) {
             $this->audit->record('refund.settled', $admin, ['ref' => $reservation->getRef(), 'total' => $reservation->getTotal(), 'note' => $note]);
+            $this->notifier->refundSettled($reservation, $admin);
         }
     }
 
@@ -292,6 +293,7 @@ final class AdminReservationActions
         $reservation->addInternalNote($note);
         $this->em->persist($note);
         $this->em->flush();
+        $this->notifier->noteAdded($reservation, $admin, $text);
 
         return $note;
     }

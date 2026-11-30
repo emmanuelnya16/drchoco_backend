@@ -2,6 +2,7 @@
 
 namespace App\Command;
 
+use App\Push\PushSender;
 use App\Reservation\ReservationLifecycle;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
@@ -13,7 +14,8 @@ use Symfony\Component\Lock\LockFactory;
 
 /**
  * Tâche planifiée (cPanel, toutes les 5 minutes) : réservations non payées à l'échéance → « expirée », articles
- * remis en vente. Les réservations en attente de validation du paiement n'expirent jamais.
+ * remis en vente. Les réservations en attente de validation du paiement n'expirent jamais. L'équipe concernée est
+ * prévenue tout de suite (notifications envoyées à la fin du passage, comme app:reservations:remind).
  *
  *     php bin/console app:reservations:expire
  */
@@ -23,6 +25,7 @@ final class ExpireReservationsCommand extends Command
     public function __construct(
         private readonly ReservationLifecycle $lifecycle,
         private readonly LockFactory $locks,
+        private readonly PushSender $push,
     ) {
         parent::__construct();
     }
@@ -47,7 +50,8 @@ final class ExpireReservationsCommand extends Command
         } finally {
             $lock->release();
         }
-        $io->success(sprintf('%d réservation(s) expirée(s).', $count));
+        $sent = $count > 0 ? $this->push->sendDue(200, 40.0)['sent'] : 0;
+        $io->success(sprintf('%d réservation(s) expirée(s), %d notification(s) envoyée(s).', $count, $sent));
 
         return Command::SUCCESS;
     }

@@ -2,6 +2,7 @@
 
 namespace App\Push;
 
+use App\Entity\Admin;
 use App\Entity\Reservation;
 use App\Entity\ReservationPackagePhoto;
 use App\Media\PrivateMediaStorage;
@@ -14,6 +15,8 @@ final class ReservationPushMessages
 {
     private const TIMEZONE = 'Africa/Douala';
     private const NNBSP = "\u{202F}";
+    /** Caractères d'une note interne montrés dans la notification. */
+    private const NOTE_PREVIEW = 120;
 
     public function __construct(private readonly PrivateMediaStorage $media) {}
 
@@ -52,6 +55,94 @@ final class ReservationPushMessages
         $action = $r->isPickup() ? 'confirmez le retrait' : 'confirmez la livraison';
 
         return $this->team($r, 'package_received', 'Colis reçu par le client', sprintf('%s · %s confirme avoir reçu son colis : %s.', $r->getRef(), $this->customer($r), $action));
+    }
+
+    // --- Équipe : suivi de chaque événement (30/11/2026), le gérant et le vendeur concerné ---
+
+    /** Preuve reçue, version du vendeur : seul le super admin la vérifie. */
+    public function proofReceivedForSeller(Reservation $r): PushMessage
+    {
+        return $this->team($r, 'reservation_update', 'Preuve de paiement reçue', sprintf('%s · %s · %s · vérification par le gérant.', $r->getRef(), $this->customer($r), self::fcfa($r->getTotal())));
+    }
+
+    /** Annulée par le client sans paiement à vérifier : articles remis en vente. */
+    public function cancelledByClientUnpaid(Reservation $r): PushMessage
+    {
+        return $this->team($r, 'reservation_cancelled', 'Réservation annulée par le client', sprintf('%s · %s · rien à rembourser : articles remis en vente.', $r->getRef(), $this->customer($r)));
+    }
+
+    /** Rappel envoyé au client : l'équipe peut le relancer. */
+    public function teamExpiringSoon(Reservation $r, \DateTimeImmutable $now): PushMessage
+    {
+        $title = $r->getStatus() === Reservation::STATUS_PAYMENT_REJECTED ? 'Nouvelle preuve toujours attendue' : 'Paiement toujours attendu';
+
+        return $this->team($r, 'reservation_update', $title, sprintf('%s · %s · %s · expire %s. Relancez le client si besoin.', $r->getRef(), $this->customer($r), self::fcfa($r->getTotal()), $this->dayAndTime($r->getExpiresAt(), $now, 'à ')));
+    }
+
+    public function teamExpired(Reservation $r): PushMessage
+    {
+        return $this->team($r, 'reservation_update', 'Réservation expirée', sprintf('%s · %s · délai de paiement dépassé : articles remis en vente.', $r->getRef(), $this->customer($r)));
+    }
+
+    public function teamPaymentValidated(Reservation $r, ?Admin $by): PushMessage
+    {
+        return $this->team($r, 'reservation_update', 'Paiement validé ✓', sprintf('%s · %s · %s · colis à préparer%s.', $r->getRef(), $this->customer($r), self::fcfa($r->getTotal()), self::by($by)));
+    }
+
+    public function teamPaymentRejected(Reservation $r, ?Admin $by): PushMessage
+    {
+        $reason = self::withoutFinalDots((string) $r->getRejectionReason());
+
+        return $this->team($r, 'reservation_update', 'Paiement rejeté', sprintf('%s · %s · %s%s. Le client peut renvoyer sa preuve.', $r->getRef(), $this->customer($r), $reason !== '' ? $reason : 'preuve refusée', self::by($by)));
+    }
+
+    /** Étape du colis faite par un membre de l'équipe ; null pour un statut qui n'en est pas une. */
+    public function teamStatusChanged(Reservation $r, ?Admin $by): ?PushMessage
+    {
+        $agency = $r->getAgency();
+        [$title, $what] = match ($r->getStatus()) {
+            Reservation::STATUS_PREPARING        => ['Colis en préparation', 'en préparation'],
+            Reservation::STATUS_READY_FOR_PICKUP => ['Colis prêt en boutique 📦', 'prêt au retrait à ' . $r->getShopCity()],
+            Reservation::STATUS_HANDED_TO_AGENCY => $agency !== null
+                ? ['Colis remis à l’agence 📦', 'remis à ' . (string) ($agency['name'] ?? 'l’agence')]
+                : ['Colis remis au livreur 📦', 'remis au livreur'],
+            Reservation::STATUS_IN_DELIVERY      => ['Colis en route', $agency !== null ? 'en route vers ' . (string) $r->getDeliveryCityName() : 'le livreur est en route'],
+            Reservation::STATUS_DELIVERED        => ['Colis livré ✓', 'livré au client'],
+            Reservation::STATUS_PICKED_UP        => ['Colis retiré ✓', 'retiré à la boutique'],
+            default                              => [null, null],
+        };
+        if ($title === null) {
+            return null;
+        }
+
+        return $this->team($r, 'reservation_update', $title, sprintf('%s · %s · %s%s.', $r->getRef(), $this->customer($r), $what, self::by($by)));
+    }
+
+    public function teamCancelledByShop(Reservation $r, ?string $reason, ?Admin $by): PushMessage
+    {
+        $reason = self::withoutFinalDots((string) $reason);
+        $body = sprintf('%s · %s · %s%s.', $r->getRef(), $this->customer($r), $reason !== '' ? $reason : 'articles remis en vente', self::by($by));
+        if ($r->isRefundDue()) {
+            $body .= ' Remboursement à prévoir.';
+        }
+
+        return $this->team($r, 'reservation_cancelled', 'Réservation annulée par la boutique', $body, $r->isRefundDue() ? PushMessage::URGENCY_HIGH : PushMessage::URGENCY_NORMAL);
+    }
+
+    public function refundSettled(Reservation $r, ?Admin $by): PushMessage
+    {
+        return $this->team($r, 'reservation_update', 'Remboursement effectué', sprintf('%s · %s · %s · remboursement clos%s.', $r->getRef(), $this->customer($r), self::fcfa($r->getTotal()), self::by($by)));
+    }
+
+    /** Note interne d'un membre de l'équipe (texte raccourci : la notification reste petite). */
+    public function internalNote(Reservation $r, Admin $by, string $text): PushMessage
+    {
+        $text = trim((string) preg_replace('/\s+/u', ' ', $text));
+        if (mb_strlen($text) > self::NOTE_PREVIEW) {
+            $text = rtrim(mb_substr($text, 0, self::NOTE_PREVIEW - 1)) . '…';
+        }
+
+        return $this->team($r, 'reservation_update', 'Note interne · ' . $r->getRef(), sprintf('%s : %s', $by->getName(), $text));
     }
 
     // --- Client ---
@@ -144,6 +235,14 @@ final class ReservationPushMessages
     private function customer(Reservation $r): string
     {
         return trim($r->getCustomerFirstName() . ' ' . $r->getCustomerLastName());
+    }
+
+    /** « (par Junior Mbarga) » : qui a fait l'action, pour le reste de l'équipe. */
+    private static function by(?Admin $admin): string
+    {
+        $name = $admin !== null ? trim($admin->getName()) : '';
+
+        return $name !== '' ? ' (par ' . $name . ')' : '';
     }
 
     /** Jusqu'à l'échéance (une minute au moins) : un rappel arrivé trop tard ne sert à rien. */

@@ -16,10 +16,11 @@ use Psr\Log\LoggerInterface;
 
 /**
  * Événements des réservations : écrits dans le journal de l'application et, depuis la P7, notifications push
- * mises en file (ReservationPushMessages pour les textes, PushQueue pour la file) :
- *  - équipe : nouvelle réservation (super admins et vendeurs concernés), preuve reçue (super admins),
- *    annulation par le client d'une réservation payée ou dont la preuve attendait (super admins), colis reçu selon le
- *    client, remise encore à confirmer (super admins et vendeurs concernés) ;
+ * mises en file (ReservationPushMessages pour les textes, PushQueue pour la file).
+ *  - équipe (30/11/2026) : CHAQUE événement d'une réservation, pour les super admins (propriétaire, gérants) et
+ *    les vendeurs concernés (ceux qui voient la réservation, règle P6), jamais pour l'auteur de l'action :
+ *    nouvelle réservation, preuve reçue, rappel et expiration, annulation (client ou boutique), paiement validé
+ *    ou rejeté, étapes du colis, colis reçu selon le client, remboursement clos, note interne ;
  *  - client : paiement validé ou rejeté, colis prêt (avec sa photo), en route, livré ou retiré, bientôt expirée,
  *    annulée par la boutique.
  * Appelé après l'enregistrement : une panne ici n'annule jamais l'action.
@@ -37,35 +38,39 @@ class ReservationNotifier
     public function created(Reservation $r): void
     {
         $this->log('Nouvelle réservation', $r, ['total' => $r->getTotal(), 'shopCity' => $r->getShopCity()]);
-        $this->toTeam($r, fn () => $this->messages->newReservation($r), withSellers: true);
+        $this->toTeam($r, fn () => $this->messages->newReservation($r));
     }
 
+    /** Preuve reçue : « à vérifier » pour les super admins, pour information aux vendeurs concernés. */
     public function proofReceived(Reservation $r): void
     {
         $this->log('Preuve de paiement reçue', $r, ['operator' => $r->getPaymentOperator()]);
-        $this->toTeam($r, fn () => $this->messages->proofReceived($r));
+        $this->toTeam($r, fn () => $this->messages->proofReceived($r), forSellers: fn () => $this->messages->proofReceivedForSeller($r));
     }
 
     public function expiringSoon(Reservation $r): void
     {
         $this->log('Réservation bientôt expirée (rappel au client)', $r, ['expiresAt' => $r->getExpiresAt()->format(\DATE_ATOM)]);
         $this->toClient($r, fn () => $this->messages->expiringSoon($r, $this->now()));
+        $this->toTeam($r, fn () => $this->messages->teamExpiringSoon($r, $this->now()));
     }
 
     public function expired(Reservation $r): void
     {
         $this->log('Réservation expirée, articles remis en vente', $r);
+        $this->toTeam($r, fn () => $this->messages->teamExpired($r));
     }
 
     public function cancelledByClient(Reservation $r): void
     {
         $this->log('Réservation annulée par le client', $r);
-        if ($r->isRefundDue()) {
-            // Paiement validé, ou preuve envoyée et jamais examinée : la boutique doit vérifier et rembourser.
-            $this->toTeam($r, fn () => $r->getPaidAt() !== null
-                ? $this->messages->cancelledByClientAfterPayment($r)
-                : $this->messages->cancelledByClientWithProof($r));
-        }
+        // Rien à rembourser : articles remis en vente. Sinon (paiement validé, ou preuve envoyée et jamais examinée) :
+        // la boutique doit vérifier et rembourser.
+        $this->toTeam($r, fn () => match (true) {
+            !$r->isRefundDue()       => $this->messages->cancelledByClientUnpaid($r),
+            $r->getPaidAt() !== null => $this->messages->cancelledByClientAfterPayment($r),
+            default                  => $this->messages->cancelledByClientWithProof($r),
+        });
     }
 
     /** « J'ai bien reçu mon colis » : l'équipe (et le vendeur concerné) confirme à son tour, si ce n'est pas déjà fait. */
@@ -73,24 +78,30 @@ class ReservationNotifier
     {
         $this->log('Réception du colis confirmée par le client', $r);
         if (!$r->isFinal()) {
-            $this->toTeam($r, fn () => $this->messages->receivedByClient($r), withSellers: true);
+            $this->toTeam($r, fn () => $this->messages->receivedByClient($r));
         }
     }
 
-    public function paymentValidated(Reservation $r): void
+    /** `$by` : membre de l'équipe qui a validé (il n'est pas notifié de sa propre action). */
+    public function paymentValidated(Reservation $r, ?Admin $by = null): void
     {
         $this->log('Paiement validé par la boutique', $r, ['total' => $r->getTotal()]);
         $this->toClient($r, fn () => $this->messages->paymentValidated($r));
+        $this->toTeam($r, fn () => $this->messages->teamPaymentValidated($r, $by), $by);
     }
 
-    public function paymentRejected(Reservation $r): void
+    public function paymentRejected(Reservation $r, ?Admin $by = null): void
     {
         $this->log('Paiement rejeté par la boutique', $r, ['expiresAt' => $r->getExpiresAt()->format(\DATE_ATOM)]);
         $this->toClient($r, fn () => $this->messages->paymentRejected($r, $this->now()));
+        $this->toTeam($r, fn () => $this->messages->teamPaymentRejected($r, $by), $by);
     }
 
-    /** Étape de la boutique : colis prêt (avec photos), en route, livré ou retiré (rien pour la préparation). */
-    public function statusChanged(Reservation $r): void
+    /**
+     * Étape de la boutique. Client : colis prêt (avec photos), en route, livré ou retiré (rien pour la préparation).
+     * Équipe : toutes les étapes, préparation comprise.
+     */
+    public function statusChanged(Reservation $r, ?Admin $by = null): void
     {
         $this->log('Réservation mise à jour par la boutique', $r);
         $message = match ($r->getStatus()) {
@@ -102,13 +113,28 @@ class ReservationNotifier
         if ($message !== null) {
             $this->toClient($r, $message);
         }
+        $this->toTeam($r, fn () => $this->messages->teamStatusChanged($r, $by), $by);
     }
 
-    public function cancelledByShop(Reservation $r): void
+    public function cancelledByShop(Reservation $r, ?Admin $by = null): void
     {
         $this->log('Réservation annulée par la boutique, articles remis en vente', $r);
         $last = $r->getEvents()->last();
-        $this->toClient($r, fn () => $this->messages->cancelledByShop($r, $last instanceof ReservationEvent ? $last->getNote() : null));
+        $reason = $last instanceof ReservationEvent ? $last->getNote() : null;
+        $this->toClient($r, fn () => $this->messages->cancelledByShop($r, $reason));
+        $this->toTeam($r, fn () => $this->messages->teamCancelledByShop($r, $reason, $by), $by);
+    }
+
+    public function refundSettled(Reservation $r, ?Admin $by = null): void
+    {
+        $this->log('Remboursement clos par la boutique', $r);
+        $this->toTeam($r, fn () => $this->messages->refundSettled($r, $by), $by);
+    }
+
+    /** Note interne : pour le reste de l'équipe concernée, jamais pour le client. */
+    public function noteAdded(Reservation $r, Admin $by, string $text): void
+    {
+        $this->toTeam($r, fn () => $this->messages->internalNote($r, $by, $text), $by);
     }
 
     /** @param callable(): PushMessage $message */
@@ -122,20 +148,43 @@ class ReservationNotifier
     }
 
     /**
-     * Super admins actifs ; avec `$withSellers`, aussi les vendeurs actifs qui voient la réservation (règle P6).
+     * Équipe concernée : super admins actifs et vendeurs actifs qui voient la réservation (règle P6), sauf `$by`,
+     * l'auteur de l'action. `$forSellers` : texte propre aux vendeurs (par défaut le même).
      *
-     * @param callable(): PushMessage $message
+     * @param callable(): ?PushMessage      $message
+     * @param (callable(): PushMessage)|null $forSellers
      */
-    private function toTeam(Reservation $r, callable $message, bool $withSellers = false): void
+    private function toTeam(Reservation $r, callable $message, ?Admin $by = null, ?callable $forSellers = null): void
     {
         try {
-            $ids = [];
+            $managers = [];
+            $sellers = [];
             foreach ($this->admins->findBy(['isActive' => true]) as $admin) {
-                if ($admin->isSuperAdmin() || ($withSellers && $admin->getRole() === Admin::ROLE_SELLER && ReservationScope::canSee($admin, $r))) {
-                    $ids[] = (int) $admin->getId();
+                if ($by !== null && $admin->getId() === $by->getId()) {
+                    continue;
+                }
+                if ($admin->isSuperAdmin()) {
+                    $managers[] = (int) $admin->getId();
+                } elseif ($admin->isSeller() && ReservationScope::canSee($admin, $r)) {
+                    $sellers[] = (int) $admin->getId();
                 }
             }
-            $this->push->toAdmins($ids, $message(), $r->getId());
+            if ($forSellers === null) {
+                $ids = [...$managers, ...$sellers];
+                $built = $ids !== [] ? $message() : null;
+                if ($built !== null) {
+                    $this->push->toAdmins($ids, $built, $r->getId());
+                }
+
+                return;
+            }
+            $built = $managers !== [] ? $message() : null;
+            if ($built !== null) {
+                $this->push->toAdmins($managers, $built, $r->getId());
+            }
+            if ($sellers !== []) {
+                $this->push->toAdmins($sellers, $forSellers(), $r->getId());
+            }
         } catch (\Throwable $e) {
             $this->logger->error('Notification push à l’équipe non préparée.', ['ref' => $r->getRef(), 'exception' => $e]);
         }

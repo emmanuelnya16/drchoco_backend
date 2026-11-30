@@ -88,8 +88,11 @@ final class PushNotificationsTest extends AdminReservationTestCase
         $this->transport()->reset();
         $this->uploadProof($client, $ref, $this->file());
         $sent = $this->transport()->sent();
-        self::assertCount(1, $sent, 'preuve reçue : super admins seulement');
+        self::assertCount(2, $sent, 'preuve reçue : super admins et vendeur concerné');
         self::assertSame([self::OWNER_DEVICE, 'proof_received', 'Preuve de paiement à vérifier', "$ref · Orange Money · 45\u{202F}000\u{202F}FCFA", 'high'], [$sent[0]['endpoint'], $sent[0]['payload']['type'], $sent[0]['payload']['title'], $sent[0]['payload']['body'], $sent[0]['urgency']]);
+        $seller = $this->payloads('https://fcm.googleapis.com/fcm/send/vendeur-yaounde');
+        self::assertSame(['reservation_update', 'Preuve de paiement reçue', "$ref · Junior Mbarga · 45\u{202F}000\u{202F}FCFA · vérification par le gérant.", "/admin/reservations/$ref"], [$seller[0]['type'], $seller[0]['title'], $seller[0]['body'], $seller[0]['url']], 'seul le super admin la vérifie');
+        self::assertSame([], $this->payloads('https://fcm.googleapis.com/fcm/send/vendeur-douala'));
     }
 
     public function testTheClientFollowsItsPickup(): void
@@ -139,11 +142,14 @@ final class PushNotificationsTest extends AdminReservationTestCase
         // Rappel 2 h avant la nouvelle échéance, par la tâche planifiée.
         $this->transport()->reset();
         $this->clock->sleep(4 * 3600 + 60);
-        self::assertStringContainsString('1 rappel(s), 1 notification(s) envoyée(s)', $this->console('app:reservations:remind'));
+        self::assertStringContainsString('1 rappel(s), 2 notification(s) envoyée(s)', $this->console('app:reservations:remind'), 'le client et l’équipe');
         $reminder = $this->transport()->sentTo(self::CLIENT_DEVICE)[0];
         self::assertSame(['expiring_soon', 'Votre réservation expire bientôt', 'high'], [$reminder['payload']['type'], $reminder['payload']['title'], $reminder['urgency']]);
         self::assertStringEndsWith('Renvoyez votre preuve de paiement.', $reminder['payload']['body']);
         self::assertLessThanOrEqual(2 * 3600, $reminder['ttl']);
+        $team = $this->transport()->sentTo(self::OWNER_DEVICE)[0]['payload'];
+        self::assertSame(['reservation_update', 'Nouvelle preuve toujours attendue'], [$team['type'], $team['title']]);
+        self::assertStringEndsWith('Relancez le client si besoin.', $team['body']);
 
         // Puis la livraison par agence.
         $this->uploadProof($client, $ref, $this->file(self::pngWithText('Comment', 'nouvelle preuve')));
@@ -181,12 +187,12 @@ final class PushNotificationsTest extends AdminReservationTestCase
         $message = $this->transport()->sentTo(self::CLIENT_DEVICE)[0];
         self::assertSame(['reservation_cancelled', 'Réservation annulée', "$other a été annulée par la boutique : Rupture de stock en boutique. La boutique vous contacte pour le remboursement.", 'high'], [$message['payload']['type'], $message['payload']['title'], $message['payload']['body'], $message['urgency']]);
 
-        // Annulée par le client avant tout paiement : personne n'est dérangé.
+        // Annulée par le client avant tout paiement : l'équipe le sait (articles remis en vente), sans urgence.
         $this->transport()->reset();
         $unpaid = $this->reserve($client, $this->pickup())['ref'];
         $this->transport()->reset();
         $this->api('POST', "/api/reservations/$unpaid/cancel", $client, []);
-        self::assertSame([], $this->transport()->sent());
+        self::assertSame([[self::OWNER_DEVICE, 'reservation_cancelled', "$unpaid · Junior Mbarga · rien à rembourser : articles remis en vente.", 'normal']], array_map(static fn (array $m): array => [$m['endpoint'], $m['payload']['type'], $m['payload']['body'], $m['urgency']], $this->transport()->sent()));
     }
 
     public function testServiceErrorsAreRetriedOrCleanedUp(): void
@@ -371,12 +377,79 @@ final class PushNotificationsTest extends AdminReservationTestCase
         $this->adminApi('POST', "/api/admin/reservations/$other/cancel", $owner, ['reason' => 'Rupture de stock']);
         self::assertSame("$other a été annulée par la boutique : Rupture de stock. Si vous avez payé, la boutique vous contacte pour le remboursement.", $this->transport()->sentTo(self::CLIENT_DEVICE)[0]['payload']['body']);
 
-        // Preuve rejetée puis annulation : rien à rembourser, personne n'est dérangé.
+        // Preuve rejetée puis annulation : rien à rembourser, l'équipe est seulement informée.
         $third = $this->reserve($client, $this->pickup())['ref'];
         $this->uploadProof($client, $third, $this->file(self::pngWithText('Comment', 'preuve ' . $third)));
         $this->adminApi('POST', "/api/admin/reservations/$third/reject-payment", $owner, ['reason' => 'Montant incorrect']);
         $this->transport()->reset();
         $this->api('POST', "/api/reservations/$third/cancel", $client, []);
-        self::assertSame([], $this->transport()->sent());
+        self::assertSame(["$third · Junior Mbarga · rien à rembourser : articles remis en vente."], array_column(array_column($this->transport()->sent(), 'payload'), 'body'));
+    }
+
+    /** 30/11/2026 : chaque événement va au gérant et au vendeur concerné, jamais à l'auteur de l'action. */
+    public function testTheWholeTeamFollowsEveryStep(): void
+    {
+        $manager = $this->createAdmin(Admin::ROLE_MANAGER, 'gerant@drchoco.cm');
+        $manager->setName('Gérant Choco');
+        $this->subscribe('/api/admin/push/subscribe', $this->tokenFor($manager), 'https://fcm.googleapis.com/fcm/send/gerant');
+        $sellerToken = $this->sellerToken('Yaoundé', $seller);
+        $seller->setName('Awa Ndongo');
+        $this->em()->flush();
+        $this->subscribe('/api/admin/push/subscribe', $sellerToken, 'https://fcm.googleapis.com/fcm/send/vendeur');
+        ['client' => $client, 'owner' => $owner, 'ref' => $ref] = $this->subscribedReservation();
+        $this->transport()->reset();
+
+        $this->adminApi('POST', "/api/admin/reservations/$ref/validate-payment", $owner, []);
+        $this->adminApi('POST', "/api/admin/reservations/$ref/status", $sellerToken, ['status' => 'preparing']);
+        $this->packageReady($sellerToken, $ref, [$this->photo()]);
+        $this->adminApi('POST', "/api/admin/reservations/$ref/notes", $owner, ['text' => "Le client passe\nvers 17 h."]);
+        self::assertSame(201, $this->httpStatus());
+        $this->adminApi('POST', "/api/admin/reservations/$ref/status", $sellerToken, ['status' => 'picked_up']);
+        self::assertSame(200, $this->httpStatus());
+
+        $seen = fn (string $device): array => array_map(static fn (array $p): array => [$p['type'], $p['title'], $p['body']], $this->payloads($device));
+        $validated = ['reservation_update', 'Paiement validé ✓', "$ref · Junior Mbarga · 45\u{202F}000\u{202F}FCFA · colis à préparer (par Admin Test)."];
+        $preparing = ['reservation_update', 'Colis en préparation', "$ref · Junior Mbarga · en préparation (par Awa Ndongo)."];
+        $ready = ['reservation_update', 'Colis prêt en boutique 📦', "$ref · Junior Mbarga · prêt au retrait à Yaoundé (par Awa Ndongo)."];
+        $note = ['reservation_update', "Note interne · $ref", 'Admin Test : Le client passe vers 17 h.'];
+        $done = ['reservation_update', 'Colis retiré ✓', "$ref · Junior Mbarga · retiré à la boutique (par Awa Ndongo)."];
+        self::assertSame([$validated, $preparing, $ready, $note, $done], $seen('https://fcm.googleapis.com/fcm/send/gerant'), 'le gérant voit tout');
+        self::assertSame([$validated, $note], $seen('https://fcm.googleapis.com/fcm/send/vendeur'), 'le vendeur : ce que les autres ont fait');
+        self::assertSame([$preparing, $ready, $done], $seen(self::OWNER_DEVICE), 'le propriétaire : ce que les autres ont fait');
+        self::assertSame(['payment_validated', 'package_ready', 'delivered'], array_column($this->payloads(self::CLIENT_DEVICE), 'type'), 'le client : inchangé, jamais les notes');
+
+        // Réservation jamais payée : rappel puis expiration, pour toute l'équipe concernée.
+        $unpaid = $this->reserve($client, $this->pickup())['ref'];
+        $this->transport()->reset();
+        $this->clock->sleep(22 * 3600 + 30 * 60);
+        $this->console('app:reservations:remind');
+        $this->clock->sleep(2 * 3600);
+        self::assertStringContainsString('1 réservation(s) expirée(s)', $this->console('app:reservations:expire'));
+        foreach (['https://fcm.googleapis.com/fcm/send/gerant', 'https://fcm.googleapis.com/fcm/send/vendeur', self::OWNER_DEVICE] as $device) {
+            $titles = array_column($this->payloads($device), 'title');
+            self::assertSame(['Paiement toujours attendu', 'Réservation expirée'], $titles, $device);
+        }
+        self::assertSame("$unpaid · Junior Mbarga · délai de paiement dépassé : articles remis en vente.", $this->payloads(self::OWNER_DEVICE)[1]['body']);
+    }
+
+    public function testRefundsAndShopCancellationsReachTheRestOfTheTeam(): void
+    {
+        $manager = $this->createAdmin(Admin::ROLE_MANAGER, 'gerant@drchoco.cm');
+        $this->subscribe('/api/admin/push/subscribe', $this->tokenFor($manager), 'https://fcm.googleapis.com/fcm/send/gerant');
+        ['client' => $client, 'owner' => $owner, 'ref' => $ref] = $this->subscribedReservation();
+        $this->adminApi('POST', "/api/admin/reservations/$ref/validate-payment", $owner, []);
+        $this->transport()->reset();
+
+        $this->adminApi('POST', "/api/admin/reservations/$ref/cancel", $owner, ['reason' => 'Rupture de stock.']);
+        $this->adminApi('POST', "/api/admin/reservations/$ref/refund-settled", $owner, ['note' => 'Remboursé par MTN MoMo']);
+        self::assertSame(200, $this->httpStatus());
+
+        $received = $this->transport()->sentTo('https://fcm.googleapis.com/fcm/send/gerant');
+        self::assertSame([
+            ['reservation_cancelled', 'Réservation annulée par la boutique', "$ref · Junior Mbarga · Rupture de stock (par Admin Test). Remboursement à prévoir.", 'high'],
+            ['reservation_update', 'Remboursement effectué', "$ref · Junior Mbarga · 45\u{202F}000\u{202F}FCFA · remboursement clos (par Admin Test).", 'normal'],
+        ], array_map(static fn (array $m): array => [$m['payload']['type'], $m['payload']['title'], $m['payload']['body'], $m['urgency']], $received));
+        self::assertSame([], $this->transport()->sentTo(self::OWNER_DEVICE), 'pas ses propres actions');
+        self::assertSame(['reservation_cancelled'], array_column($this->payloads(self::CLIENT_DEVICE), 'type'), 'le client : l’annulation seulement');
     }
 }
