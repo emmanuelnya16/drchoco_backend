@@ -2,7 +2,7 @@
 
 namespace App\Command;
 
-use App\Admin\SellerManager;
+use App\Admin\TeamAccountManager;
 use App\Entity\Admin;
 use App\Repository\AdminRepository;
 use Symfony\Component\Console\Attribute\AsCommand;
@@ -64,7 +64,7 @@ class CreateOwnerCommand extends Command
         $password = (string) $io->askHidden('Mot de passe (masqué, 10 caractères minimum)');
 
         // Même règle que tous les comptes de l'équipe (10 caractères, ni mot de passe connu, ni e-mail ou téléphone).
-        $problem = SellerManager::passwordProblem($password, [(string) $email, (string) $phone]);
+        $problem = TeamAccountManager::passwordProblem($password, [(string) $email, (string) $phone]);
         if ($problem !== null) {
             $io->error($problem);
 

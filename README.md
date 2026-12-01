@@ -99,6 +99,20 @@ Chaque heure : `php bin/console app:purge` (codes SMS et demandes WhatsApp de pl
 - `POST /api/reservations/{ref}/received` (client) : colis prêt, remis à l'agence, en route ou déjà remis → date notée (`customer_received_at`, migration `Version20261128100000`). **Le statut ne change pas** : la boutique confirme toujours le retrait ou la livraison. Sans effet la seconde fois ; avant la remise : `422 RECEIPT_NOT_ALLOWED`.
 - Fiche client : `canConfirmReceipt` (bouton) puis `customerReceivedAt` ; équipe : `customerReceivedAt` dans les lignes et la fiche, notification `package_received` aux super admins et au vendeur concerné tant que la réservation n'est pas clôturée.
 
+## Comptes de l’équipe, administrateurs et livreurs (01/12/2026)
+
+- **Vendeurs** : `PATCH /api/admin/sellers/{id}` (nom, e-mail, téléphone, ville, mot de passe, actif) ; `DELETE /api/admin/sellers/{id}[?transferTo={idVendeur}|shop]` : un vendeur qui a encore des articles est refusé (`409 SELLER_HAS_PRODUCTS`, `details.productsCount`) sans `transferTo` ; sinon ses articles passent à un autre vendeur actif de sa ville, ou à la boutique (aucun vendeur).
+- **Administrateurs** (Paramètres → Administrateurs) : `GET|POST /api/admin/admins`, `PATCH|DELETE /api/admin/admins/{id}` (propriétaires et gérants, gérés par tout super admin ; jamais son propre compte : 422 ; il reste toujours au moins un propriétaire actif : `409 LAST_OWNER`).
+- **Mon compte** : `PATCH /api/admin/me` `{ name?, email?, phone? }` pour tout membre de l’équipe (livreurs compris).
+- **Livreurs** (rôle `courier`, une ville) : comptes `GET|POST /api/admin/couriers`, `PATCH|DELETE /api/admin/couriers/{id}` (super admins). Un livreur n’a pas `ROLE_ADMIN` : seules son espace `/api/courier/…`, « Mon compte », le mot de passe et l’abonnement aux notifications lui sont ouverts (même connexion que l’équipe, `POST /api/admin/auth/login` ; le pare-feu `api_admin` couvre `/api/courier`).
+  - `GET /api/courier/deliveries` → `{ city, available, mine, done }` : livraisons à domicile de sa ville dont le colis est prêt (`handed_to_agency`, sans livreur), les siennes en cours, les siennes livrées depuis 7 jours.
+  - `GET /api/courier/deliveries/{ref}` : client et téléphone, quartier, repère, remarque, position (`directionsUrl` Google Maps), articles, photos du colis, frais à encaisser (`amountToCollect`, frais payés à la livraison).
+  - `POST /api/courier/deliveries/{ref}/take|release|start|delivered` : le premier qui la prend l’a (`409 DELIVERY_TAKEN` ou 404 pour les autres) ; « rendre » seulement avant d’être parti (`409 DELIVERY_ALREADY_STARTED`) ; `start` → `in_delivery`, `delivered` → `delivered` (mêmes étapes que l’administration : client et équipe prévenus, MALOWS de l’achat versés).
+  - Livreur désactivé, changé de ville ou supprimé : ses livraisons pas encore parties redeviennent libres.
+  - Notifications : `delivery_available` aux livreurs actifs de la ville quand le colis d’une livraison à domicile est prêt (et de nouveau quand un livreur la rend) ; l’équipe sait quand un livreur la prend ou la rend.
+- **Position du client** : `POST /api/reservations` accepte `location: { lat, lng, accuracy? }` pour une livraison à domicile (facultatif ; `422` si invalide). Fiche de l’administration : `courier` et `deliveryLocation`.
+- Migration `Version20261201100000` : `reservations.courier_id`, `courier_taken_at`, `delivery_latitude`, `delivery_longitude`, `delivery_location_accuracy`.
+
 ## Administration : comptes de l’équipe (P3)
 
 Trois rôles : **owner** (propriétaire) et **manager** (gérant) sont super admins ; **seller** (vendeur) est rattaché à Yaoundé ou à Douala et ne voit que sa ville (ses articles et ceux de sa ville sans vendeur). Les droits sont contrôlés par le serveur, pas seulement par le menu du front.

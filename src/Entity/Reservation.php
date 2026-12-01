@@ -22,6 +22,7 @@ use Doctrine\ORM\Mapping as ORM;
 #[ORM\Index(name: 'idx_reservation_shop', columns: ['shop_city', 'status', 'updated_at'])]
 #[ORM\Index(name: 'idx_reservation_paid', columns: ['paid_at'])]
 #[ORM\Index(name: 'idx_reservation_created', columns: ['created_at'])]
+#[ORM\Index(name: 'idx_reservation_courier', columns: ['courier_id', 'status'])]
 class Reservation
 {
     public const STATUS_RESERVED = 'reserved';
@@ -183,6 +184,24 @@ class Reservation
     /** Photos du colis prêt envoyées (P6). */
     #[ORM\Column(type: 'datetime_immutable', nullable: true)]
     private ?\DateTimeImmutable $packageReadyAt = null;
+
+    /** Livreur qui a pris la livraison à domicile (01/12/2026) ; compte supprimé : la livraison redevient libre. */
+    #[ORM\ManyToOne(targetEntity: Admin::class)]
+    #[ORM\JoinColumn(name: 'courier_id', nullable: true, onDelete: 'SET NULL')]
+    private ?Admin $courier = null;
+
+    #[ORM\Column(type: 'datetime_immutable', nullable: true)]
+    private ?\DateTimeImmutable $courierTakenAt = null;
+
+    /** Position partagée par le client à la commande (livraison, facultatif) : latitude, longitude, précision en mètres. */
+    #[ORM\Column(type: 'decimal', precision: 9, scale: 6, nullable: true)]
+    private ?string $deliveryLatitude = null;
+
+    #[ORM\Column(type: 'decimal', precision: 9, scale: 6, nullable: true)]
+    private ?string $deliveryLongitude = null;
+
+    #[ORM\Column(type: 'integer', nullable: true)]
+    private ?int $deliveryLocationAccuracy = null;
 
     /** Réception du colis confirmée par le client ; la remise reste à confirmer par la boutique (statut inchangé). */
     #[ORM\Column(type: 'datetime_immutable', nullable: true)]
@@ -351,6 +370,27 @@ class Reservation
     public function getRecipientPhone(): ?string { return $this->recipientPhone; }
     public function setRecipient(?string $name, ?string $phone): static { $this->recipientName = $name; $this->recipientPhone = $phone; return $this; }
     public function getNotes(): ?string { return $this->notes; }
+    /** Livraison à domicile par la boutique de la ville (pas d'agence) : celle des livreurs. */
+    public function isHomeDelivery(): bool { return !$this->isPickup() && $this->agencyId === null; }
+    public function getCourier(): ?Admin { return $this->courier; }
+    public function getCourierTakenAt(): ?\DateTimeImmutable { return $this->courierTakenAt; }
+    public function setCourier(?Admin $courier, ?\DateTimeImmutable $at): static { $this->courier = $courier; $this->courierTakenAt = $courier !== null ? $at : null; return $this; }
+    /** @return array{lat: float, lng: float, accuracy: ?int}|null */
+    public function getDeliveryLocation(): ?array
+    {
+        return $this->deliveryLatitude !== null && $this->deliveryLongitude !== null
+            ? ['lat' => (float) $this->deliveryLatitude, 'lng' => (float) $this->deliveryLongitude, 'accuracy' => $this->deliveryLocationAccuracy]
+            : null;
+    }
+    public function setDeliveryLocation(?float $lat, ?float $lng, ?int $accuracy): static
+    {
+        $located = $lat !== null && $lng !== null;
+        $this->deliveryLatitude = $located ? number_format($lat, 6, '.', '') : null;
+        $this->deliveryLongitude = $located ? number_format($lng, 6, '.', '') : null;
+        $this->deliveryLocationAccuracy = $located ? $accuracy : null;
+
+        return $this;
+    }
     public function setNotes(?string $v): static { $this->notes = $v; return $this; }
 
     public function getSubtotal(): int { return $this->subtotal; }

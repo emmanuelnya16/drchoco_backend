@@ -142,6 +142,12 @@ final class ReservationNormalizer
         return $data;
     }
 
+    /** Articles de la réservation (même forme que la fiche du client), pour l'espace des livreurs. @return list<array<string, mixed>> */
+    public function items(Reservation $r): array
+    {
+        return array_map($this->item(...), $r->getItems()->toArray());
+    }
+
     /**
      * Photos du colis prêt, par liens signés (contrat §2.9 : URL complètes, valables 1 h).
      *

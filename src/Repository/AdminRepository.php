@@ -45,6 +45,35 @@ class AdminRepository extends ServiceEntityRepository
         return $this->findBy(['role' => Admin::ROLE_SELLER], ['createdAt' => 'ASC', 'id' => 'ASC']);
     }
 
+    /** Administrateurs de la plateforme (propriétaires, gérants), du plus ancien au plus récent. @return list<Admin> */
+    public function findAdminAccounts(): array
+    {
+        return $this->findBy(['role' => [Admin::ROLE_OWNER, Admin::ROLE_MANAGER]], ['createdAt' => 'ASC', 'id' => 'ASC']);
+    }
+
+    /** Administrateur (propriétaire ou gérant) désigné par son identifiant. */
+    public function findAdminAccount(string $id): ?Admin
+    {
+        if (!ctype_digit($id) || \strlen($id) > 10) {
+            return null;
+        }
+
+        return $this->findOneBy(['id' => (int) $id, 'role' => [Admin::ROLE_OWNER, Admin::ROLE_MANAGER]]);
+    }
+
+    /** Propriétaires actifs, sans compter `$except` (il en faut toujours au moins un). */
+    public function countActiveOwners(?Admin $except = null): int
+    {
+        $qb = $this->createQueryBuilder('a')->select('COUNT(a.id)')
+            ->where('a.role = :owner')->andWhere('a.isActive = true')
+            ->setParameter('owner', Admin::ROLE_OWNER);
+        if ($except !== null) {
+            $qb->andWhere('a.id <> :except')->setParameter('except', $except->getId());
+        }
+
+        return (int) $qb->getQuery()->getSingleScalarResult();
+    }
+
     /** Vendeur désigné par son identifiant (un super admin n'est jamais renvoyé ici). */
     public function findSeller(string $id): ?Admin
     {

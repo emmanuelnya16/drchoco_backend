@@ -3,7 +3,7 @@
 namespace App\Command;
 
 use App\Admin\AdminLogin;
-use App\Admin\SellerManager;
+use App\Admin\TeamAccountManager;
 use App\Audit\AuditLog;
 use App\Entity\Admin;
 use App\Entity\RefreshToken;
@@ -82,8 +82,8 @@ final class UpdateAdminCommand extends Command
         }
 
         if ($input->getOption('password')) {
-            $password = (string) $io->askHidden(sprintf('Nouveau mot de passe (masqué, %d caractères minimum)', SellerManager::PASSWORD_MIN_LENGTH));
-            $problem = SellerManager::passwordProblem($password, [$admin->getEmail(), $admin->getPhone()]);
+            $password = (string) $io->askHidden(sprintf('Nouveau mot de passe (masqué, %d caractères minimum)', TeamAccountManager::PASSWORD_MIN_LENGTH));
+            $problem = TeamAccountManager::passwordProblem($password, [$admin->getEmail(), $admin->getPhone()]);
             if ($problem !== null) {
                 $io->error($problem);
 

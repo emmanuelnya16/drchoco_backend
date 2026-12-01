@@ -260,7 +260,7 @@ final class ProductEditor
         }
 
         // Un article qui a un vendeur est toujours dans la ville de ce vendeur (comme les mocks du front et
-        // SellerManager, qui déplace les articles quand le vendeur change de ville) ; la ville choisie ne vaut que
+        // TeamAccountManager, qui déplace les articles quand le vendeur change de ville) ; la ville choisie ne vaut que
         // pour un article sans vendeur.
         $owner = $product->getSeller();
         if ($owner !== null) {

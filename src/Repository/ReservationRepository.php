@@ -428,4 +428,85 @@ class ReservationRepository extends ServiceEntityRepository
 
         return $ref !== false ? (string) $ref : null;
     }
+
+    // ── Livreurs (01/12/2026) ────────────────────────────────────────────
+
+    /** Livraisons à domicile prêtes dans cette ville, que personne n'a prises (la plus ancienne d'abord). @return list<Reservation> */
+    public function availableHomeDeliveries(string $city, int $limit = 100): array
+    {
+        return $this->homeDeliveries($city)
+            ->andWhere('r.status = :ready')->setParameter('ready', Reservation::STATUS_HANDED_TO_AGENCY)
+            ->andWhere('r.courier IS NULL')
+            ->orderBy('r.packageReadyAt', 'ASC')->addOrderBy('r.id', 'ASC')
+            ->setMaxResults($limit)
+            ->getQuery()->getResult();
+    }
+
+    /** Livraisons prises par ce livreur, pas encore livrées. @return list<Reservation> */
+    public function courierOpenDeliveries(Admin $courier): array
+    {
+        return $this->createQueryBuilder('r')
+            ->where('r.courier = :courier')->setParameter('courier', $courier)
+            ->andWhere('r.status IN (:open)')->setParameter('open', [Reservation::STATUS_HANDED_TO_AGENCY, Reservation::STATUS_IN_DELIVERY])
+            ->orderBy('r.courierTakenAt', 'ASC')->addOrderBy('r.id', 'ASC')
+            ->getQuery()->getResult();
+    }
+
+    /** Livraisons remises par ce livreur depuis `$since` (la plus récente d'abord). @return list<Reservation> */
+    public function courierDoneDeliveries(Admin $courier, \DateTimeImmutable $since, int $limit = 50): array
+    {
+        return $this->createQueryBuilder('r')
+            ->where('r.courier = :courier')->setParameter('courier', $courier)
+            ->andWhere('r.status = :delivered')->setParameter('delivered', Reservation::STATUS_DELIVERED)
+            ->andWhere('r.updatedAt >= :since')->setParameter('since', $since)
+            ->orderBy('r.updatedAt', 'DESC')
+            ->setMaxResults($limit)
+            ->getQuery()->getResult();
+    }
+
+    /**
+     * Par livreur : livraisons en cours (prises, pas encore livrées) et livrées depuis `$since`.
+     *
+     * @return array<int, array{open: int, delivered: int}>
+     */
+    public function courierStats(\DateTimeImmutable $since): array
+    {
+        $stats = [];
+        foreach ($this->createQueryBuilder('r')
+            ->select('IDENTITY(r.courier) AS cid, r.status AS status, COUNT(r.id) AS n')
+            ->where('r.courier IS NOT NULL')
+            ->andWhere('r.status IN (:open) OR (r.status = :delivered AND r.updatedAt >= :since)')
+            ->setParameter('open', [Reservation::STATUS_HANDED_TO_AGENCY, Reservation::STATUS_IN_DELIVERY])
+            ->setParameter('delivered', Reservation::STATUS_DELIVERED)
+            ->setParameter('since', $since)
+            ->groupBy('cid, status')
+            ->getQuery()->getArrayResult() as $row) {
+            $id = (int) $row['cid'];
+            $stats[$id] ??= ['open' => 0, 'delivered' => 0];
+            $stats[$id][$row['status'] === Reservation::STATUS_DELIVERED ? 'delivered' : 'open'] += (int) $row['n'];
+        }
+
+        return $stats;
+    }
+
+    /** Livraisons prises par ce livreur sans être parti : de nouveau libres. @return int livraisons libérées */
+    public function releaseCourierDeliveries(Admin $courier): int
+    {
+        return $this->createQueryBuilder('r')
+            ->update()
+            ->set('r.courier', 'NULL')
+            ->set('r.courierTakenAt', 'NULL')
+            ->where('r.courier = :courier')->setParameter('courier', $courier)
+            ->andWhere('r.status = :ready')->setParameter('ready', Reservation::STATUS_HANDED_TO_AGENCY)
+            ->getQuery()->execute();
+    }
+
+    /** Livraisons à domicile faites par la boutique de cette ville (pas d'agence). */
+    private function homeDeliveries(string $city): QueryBuilder
+    {
+        return $this->createQueryBuilder('r')
+            ->where('r.receptionMode = :delivery')->setParameter('delivery', Reservation::MODE_DELIVERY)
+            ->andWhere('r.agencyId IS NULL')
+            ->andWhere('r.shopCity = :city')->setParameter('city', $city);
+    }
 }

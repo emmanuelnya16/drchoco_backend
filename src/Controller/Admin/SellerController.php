@@ -4,7 +4,7 @@ namespace App\Controller\Admin;
 
 use App\Admin\AdminNormalizer;
 use App\Admin\SalesFigures;
-use App\Admin\SellerManager;
+use App\Admin\TeamAccountManager;
 use App\Api\ApiException;
 use App\Api\ApiJson;
 use App\Api\JsonBody;
@@ -24,7 +24,7 @@ use Symfony\Component\Security\Http\Attribute\CurrentUser;
 final class SellerController
 {
     public function __construct(
-        private readonly SellerManager $manager,
+        private readonly TeamAccountManager $manager,
         private readonly AdminRepository $admins,
         private readonly ProductRepository $products,
         private readonly AdminNormalizer $normalizer,
@@ -65,12 +65,17 @@ final class SellerController
         return ApiJson::noStore(['seller' => $this->normalizer->admin($seller)]);
     }
 
-    /** DELETE /api/admin/sellers/{id} — 204 ; refusé (409) si le vendeur a encore des articles. */
+    /**
+     * DELETE /api/admin/sellers/{id}[?transferTo={idVendeur}|shop] — 204. Vendeur qui a encore des articles : refusé
+     * (409 SELLER_HAS_PRODUCTS) sans `transferTo` ; sinon ses articles passent à cet autre vendeur actif de sa ville, ou
+     * à la boutique (« shop »).
+     */
     #[Route('/admin/sellers/{id}', name: 'api_admin_sellers_delete', methods: ['DELETE'])]
-    public function delete(string $id, #[CurrentUser] Admin $admin): Response
+    public function delete(string $id, Request $request, #[CurrentUser] Admin $admin): Response
     {
         $this->assertSuperAdmin($admin);
-        $this->manager->delete($this->find($id), $admin);
+        $transferTo = $request->query->get('transferTo');
+        $this->manager->delete($this->find($id), $admin, \is_string($transferTo) && $transferTo !== '' ? $transferTo : null);
 
         $response = new Response(null, Response::HTTP_NO_CONTENT);
         $response->headers->set('Cache-Control', 'no-store');

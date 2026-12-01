@@ -15,7 +15,8 @@ use Symfony\Component\HttpFoundation\RequestStack;
  * 1. Le jeton doit avoir été émis par DR Choco (aud = "drchoco"). Les clés RSA sont les mêmes que
  *    celles du backend de référence : sans ce contrôle, un jeton émis là-bas (où l'inscription ne
  *    demande aucun code SMS) ouvrirait le compte DR Choco qui a le même numéro.
- * 2. Le type de compte doit correspondre à la zone : « admin » sous /api/admin, « user » ailleurs.
+ * 2. Le type de compte doit correspondre à la zone : « admin » sous /api/admin et /api/courier (espace des livreurs,
+ *    comptes de l'équipe, 01/12/2026), « user » ailleurs.
  *    Un jeton valide du mauvais type reçoit 403 (contrat §2.10), pas 401.
  */
 #[AsEventListener(event: Events::JWT_DECODED)]
@@ -42,7 +43,8 @@ final class JwtDecodedListener
             return;
         }
 
-        $expectedType = str_starts_with(RequestPath::of($request), '/api/admin') ? 'admin' : 'user';
+        $path = RequestPath::of($request);
+        $expectedType = str_starts_with($path, '/api/admin') || $path === '/api/courier' || str_starts_with($path, '/api/courier/') ? 'admin' : 'user';
         if (($payload['type'] ?? null) !== $expectedType) {
             $request->attributes->set(self::FORBIDDEN_ATTRIBUTE, true);
             $event->markAsInvalid();

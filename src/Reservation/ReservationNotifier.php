@@ -21,6 +21,8 @@ use Psr\Log\LoggerInterface;
  *    les vendeurs concernés (ceux qui voient la réservation, règle P6), jamais pour l'auteur de l'action :
  *    nouvelle réservation, preuve reçue, rappel et expiration, annulation (client ou boutique), paiement validé
  *    ou rejeté, étapes du colis, colis reçu selon le client, remboursement clos, note interne ;
+ *  - livreurs (01/12/2026) : colis prêt pour une livraison à domicile de leur ville (« Nouvelle livraison »), et de
+ *    nouveau quand un livreur rend une livraison ; l'équipe sait quand un livreur prend ou rend une livraison ;
  *  - client : paiement validé ou rejeté, colis prêt (avec sa photo), en route, livré ou retiré, bientôt expirée,
  *    annulée par la boutique.
  * Appelé après l'enregistrement : une panne ici n'annule jamais l'action.
@@ -114,6 +116,25 @@ class ReservationNotifier
             $this->toClient($r, $message);
         }
         $this->toTeam($r, fn () => $this->messages->teamStatusChanged($r, $by), $by);
+        // Colis prêt pour une livraison à domicile : les livreurs de la ville peuvent la prendre
+        if ($r->getStatus() === Reservation::STATUS_HANDED_TO_AGENCY && $r->isHomeDelivery() && $r->getCourier() === null) {
+            $this->toCouriers($r);
+        }
+    }
+
+    /** Un livreur prend la livraison (01/12/2026) : l'équipe le sait. */
+    public function deliveryTaken(Reservation $r, Admin $courier): void
+    {
+        $this->log('Livraison prise par un livreur', $r, ['courier' => $courier->getId()]);
+        $this->toTeam($r, fn () => $this->messages->teamDeliveryTaken($r, $courier));
+    }
+
+    /** Un livreur rend la livraison avant de partir : l'équipe et les autres livreurs de la ville le savent. */
+    public function deliveryReleased(Reservation $r, Admin $courier): void
+    {
+        $this->log('Livraison rendue par un livreur', $r, ['courier' => $courier->getId()]);
+        $this->toTeam($r, fn () => $this->messages->teamDeliveryReleased($r, $courier));
+        $this->toCouriers($r, $courier);
     }
 
     public function cancelledByShop(Reservation $r, ?Admin $by = null): void
@@ -187,6 +208,24 @@ class ReservationNotifier
             }
         } catch (\Throwable $e) {
             $this->logger->error('Notification push à l’équipe non préparée.', ['ref' => $r->getRef(), 'exception' => $e]);
+        }
+    }
+
+    /** Livreurs actifs de la ville de la boutique, sauf `$except`. */
+    private function toCouriers(Reservation $r, ?Admin $except = null): void
+    {
+        try {
+            $ids = [];
+            foreach ($this->admins->findBy(['isActive' => true, 'role' => Admin::ROLE_COURIER, 'city' => $r->getShopCity()]) as $courier) {
+                if ($except === null || $courier->getId() !== $except->getId()) {
+                    $ids[] = (int) $courier->getId();
+                }
+            }
+            if ($ids !== []) {
+                $this->push->toAdmins($ids, $this->messages->deliveryAvailable($r), $r->getId());
+            }
+        } catch (\Throwable $e) {
+            $this->logger->error('Notification push aux livreurs non préparée.', ['ref' => $r->getRef(), 'exception' => $e]);
         }
     }
 

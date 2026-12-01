@@ -134,6 +134,37 @@ final class ReservationPushMessages
         return $this->team($r, 'reservation_update', 'Remboursement effectué', sprintf('%s · %s · %s · remboursement clos%s.', $r->getRef(), $this->customer($r), self::fcfa($r->getTotal()), self::by($by)));
     }
 
+    // --- Livreurs (01/12/2026) ---
+
+    /** Livreurs de la ville : colis prêt pour une livraison à domicile, à prendre dans leur espace. */
+    public function deliveryAvailable(Reservation $r): PushMessage
+    {
+        $district = trim((string) $r->getDistrict());
+
+        return new PushMessage(
+            'delivery_available',
+            'Nouvelle livraison 🛵',
+            sprintf('%s · %s · %s · colis prêt à la boutique.', $r->getRef(), $district !== '' ? $district : $r->getShopCity(), $this->customer($r)),
+            '/admin/livraisons/' . $r->getRef(),
+            $r->getRef(),
+            null,
+            'courier-' . $r->getRef(),
+            PushMessage::DEFAULT_TTL,
+            PushMessage::URGENCY_HIGH,
+            $r->getRef(),
+        );
+    }
+
+    public function teamDeliveryTaken(Reservation $r, Admin $courier): PushMessage
+    {
+        return $this->team($r, 'reservation_update', 'Livraison prise en charge', sprintf('%s · %s · prise par %s (livreur).', $r->getRef(), $this->customer($r), $courier->getName()));
+    }
+
+    public function teamDeliveryReleased(Reservation $r, Admin $courier): PushMessage
+    {
+        return $this->team($r, 'reservation_update', 'Livraison de nouveau libre', sprintf('%s · %s · rendue par %s : un autre livreur peut la prendre.', $r->getRef(), $this->customer($r), $courier->getName()));
+    }
+
     /** Note interne d'un membre de l'équipe (texte raccourci : la notification reste petite). */
     public function internalNote(Reservation $r, Admin $by, string $text): PushMessage
     {

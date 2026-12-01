@@ -430,6 +430,38 @@ final class ReservationCreator
     }
 
     /**
+     * `location` : `{ lat, lng, accuracy? }` (degrés, précision en mètres), ou absent. Arrondie à 6 décimales (environ
+     * 10 cm) ; précision bornée à 100 km.
+     *
+     * @param array<string, string> $errors
+     *
+     * @return array{lat: float, lng: float, accuracy: ?int}|null
+     */
+    private function location(mixed $raw, array &$errors): ?array
+    {
+        if ($raw === null) {
+            return null;
+        }
+        $lat = \is_array($raw) ? ($raw['lat'] ?? null) : null;
+        $lng = \is_array($raw) ? ($raw['lng'] ?? null) : null;
+        $accuracy = \is_array($raw) ? ($raw['accuracy'] ?? null) : null;
+        if (!\is_int($lat) && !\is_float($lat) || !\is_int($lng) && !\is_float($lng)
+            || !is_finite((float) $lat) || !is_finite((float) $lng)
+            || abs((float) $lat) > 90 || abs((float) $lng) > 180
+            || ($accuracy !== null && !\is_int($accuracy) && !\is_float($accuracy))) {
+            $errors['location'] = 'Position invalide : partagez-la à nouveau, ou retirez-la.';
+
+            return null;
+        }
+
+        return [
+            'lat'      => round((float) $lat, 6),
+            'lng'      => round((float) $lng, 6),
+            'accuracy' => $accuracy !== null ? (int) min(100_000, max(0, round((float) $accuracy))) : null,
+        ];
+    }
+
+    /**
      * Retrait ou livraison : destinataire, adresse ou agence, frais.
      *
      * @param array<string, mixed>  $body
@@ -497,6 +529,8 @@ final class ReservationCreator
                 $errors['landmark'] = 'Indiquez un point de repère précis (5 caractères au moins).';
             }
             $plan['home'] = [$district, $landmark];
+            // Position partagée par le client (facultatif) : bouton « Itinéraire » du livreur
+            $plan['location'] = $this->location($body['location'] ?? null, $errors);
             $plan['fee'] = $this->delivery->homeDeliveryFee($shopCity);
 
             return $plan;
@@ -562,6 +596,9 @@ final class ReservationCreator
             $reservation->setDeliveryCity($city->getId(), $city->getName());
             if (isset($plan['home'])) {
                 $reservation->setHomeAddress($plan['home'][0], $plan['home'][1]);
+                if (($plan['location'] ?? null) !== null) {
+                    $reservation->setDeliveryLocation($plan['location']['lat'], $plan['location']['lng'], $plan['location']['accuracy']);
+                }
             } else {
                 /** @var Agency $agency */
                 $agency = $plan['agency'];

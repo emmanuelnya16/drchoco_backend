@@ -126,6 +126,22 @@ final class AdminReservationNormalizer
         if ($r->getRefundSettledAt() !== null) {
             $data['refundSettledAt'] = ApiDate::format($r->getRefundSettledAt());
         }
+        // Livreur qui a pris la livraison à domicile, et position partagée par le client (01/12/2026)
+        $courier = $r->getCourier();
+        if ($courier !== null) {
+            $data['courier'] = [
+                'id'      => (string) $courier->getId(),
+                'name'    => $courier->getName(),
+                'phone'   => $courier->getPhone() ?? '',
+                'takenAt' => $r->getCourierTakenAt() !== null ? ApiDate::format($r->getCourierTakenAt()) : null,
+            ];
+        }
+        $location = $r->getDeliveryLocation();
+        if ($location !== null) {
+            $data['deliveryLocation'] = $location + [
+                'mapsUrl' => sprintf('https://www.google.com/maps/search/?api=1&query=%s,%s', $location['lat'], $location['lng']),
+            ];
+        }
         if ($r->getCoinsRefundedAt() !== null) {
             $data['coinsRefundedAt'] = ApiDate::format($r->getCoinsRefundedAt());
         }

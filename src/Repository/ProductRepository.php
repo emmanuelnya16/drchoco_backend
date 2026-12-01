@@ -472,6 +472,21 @@ class ProductRepository extends ServiceEntityRepository
             ->getQuery()->getSingleScalarResult();
     }
 
+    /**
+     * Vendeur supprimé : tous ses articles (actifs ou non) passent à `$to`, autre vendeur de la même ville, ou à la
+     * boutique (`null` : visibles par les vendeurs de leur ville). @return int articles déplacés
+     */
+    public function transferSellerProducts(Admin $from, ?Admin $to): int
+    {
+        return $this->createQueryBuilder('p')
+            ->update()
+            ->set('p.seller', ':to')
+            ->where('p.seller = :from')
+            ->setParameter('to', $to)
+            ->setParameter('from', $from)
+            ->getQuery()->execute();
+    }
+
     /** Le vendeur change de ville : ses articles le suivent (comportement du front). */
     public function moveSellerProductsToCity(Admin $seller, string $city): int
     {

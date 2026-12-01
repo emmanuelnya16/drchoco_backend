@@ -2,7 +2,7 @@
 
 namespace App\Command;
 
-use App\Admin\SellerManager;
+use App\Admin\TeamAccountManager;
 use App\Api\ApiException;
 use App\Entity\Admin;
 use App\Repository\AdminRepository;
@@ -27,7 +27,7 @@ use Symfony\Component\Validator\Validator\ValidatorInterface;
 final class CreateAdminCommand extends Command
 {
     public function __construct(
-        private readonly SellerManager $sellers,
+        private readonly TeamAccountManager $sellers,
         private readonly AdminRepository $admins,
         private readonly UserPasswordHasherInterface $hasher,
         private readonly ValidatorInterface $validator,
@@ -59,7 +59,7 @@ final class CreateAdminCommand extends Command
         $email = $input->getOption('email') ?: $io->ask('E-mail de connexion');
         $phone = $input->getOption('phone') ?: $io->ask('Téléphone (+2376XXXXXXXX, facultatif)', '');
         $city = $role === Admin::ROLE_SELLER ? ($input->getOption('city') ?: $io->choice('Ville', ['Yaoundé', 'Douala'])) : null;
-        $password = (string) $io->askHidden(sprintf('Mot de passe (masqué, %d caractères minimum)', SellerManager::PASSWORD_MIN_LENGTH));
+        $password = (string) $io->askHidden(sprintf('Mot de passe (masqué, %d caractères minimum)', TeamAccountManager::PASSWORD_MIN_LENGTH));
 
         if ($role === Admin::ROLE_SELLER) {
             try {
@@ -74,7 +74,7 @@ final class CreateAdminCommand extends Command
             return Command::SUCCESS;
         }
 
-        $problem = SellerManager::passwordProblem($password, [(string) $email, (string) $phone]);
+        $problem = TeamAccountManager::passwordProblem($password, [(string) $email, (string) $phone]);
         if ($problem !== null) {
             $io->error($problem);
 

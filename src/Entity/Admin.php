@@ -25,8 +25,10 @@ class Admin implements UserInterface, PasswordAuthenticatedUserInterface
     public const ROLE_OWNER   = 'owner';
     public const ROLE_MANAGER = 'manager';
     public const ROLE_SELLER  = 'seller';
+    /** Livreur (01/12/2026) : livraisons à domicile de sa ville, dans son propre espace ; aucun accès à l'administration. */
+    public const ROLE_COURIER = 'courier';
 
-    public const ROLES = [self::ROLE_OWNER, self::ROLE_MANAGER, self::ROLE_SELLER];
+    public const ROLES = [self::ROLE_OWNER, self::ROLE_MANAGER, self::ROLE_SELLER, self::ROLE_COURIER];
 
     // Villes possibles pour un vendeur.
     public const CITIES = ShopCity::ALL;
@@ -93,7 +95,8 @@ class Admin implements UserInterface, PasswordAuthenticatedUserInterface
 
     public function getRoles(): array
     {
-        return ['ROLE_' . strtoupper($this->role), 'ROLE_ADMIN'];
+        // Un livreur n'a pas ROLE_ADMIN : les routes /api/admin lui restent fermées (sauf celles de son compte)
+        return $this->role === self::ROLE_COURIER ? ['ROLE_COURIER'] : ['ROLE_' . strtoupper($this->role), 'ROLE_ADMIN'];
     }
 
     public function eraseCredentials(): void {}
@@ -103,6 +106,11 @@ class Admin implements UserInterface, PasswordAuthenticatedUserInterface
     public function isSuperAdmin(): bool
     {
         return $this->role === self::ROLE_OWNER || $this->role === self::ROLE_MANAGER;
+    }
+
+    public function isCourier(): bool
+    {
+        return $this->role === self::ROLE_COURIER;
     }
 
     public function isSeller(): bool
