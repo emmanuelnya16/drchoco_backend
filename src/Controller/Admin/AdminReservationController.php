@@ -102,13 +102,17 @@ final class AdminReservationController
         return $this->reservation($reservation, $admin);
     }
 
-    /** POST /api/admin/reservations/{ref}/cancel — `{reason}` 3 à 200 caractères (super admin). */
+    /**
+     * POST /api/admin/reservations/{ref}/cancel — `{reason, clientRequest?}` : motif de 3 à 200 caractères (super
+     * admin). `clientRequest: true` : annulation demandée par le client (par téléphone…) ; un acompte validé est alors
+     * rendu en MALOWS comme si le client avait annulé lui-même, sinon il est à rembourser.
+     */
     #[Route('/admin/reservations/{ref}/cancel', name: 'api_admin_reservations_cancel', methods: ['POST'])]
     public function cancel(string $ref, Request $request, #[CurrentUser] Admin $admin): JsonResponse
     {
         $reservation = $this->actions->find($admin, $ref);
         $body = JsonBody::object($request);
-        $this->actions->cancel($admin, $reservation, (string) $this->text($body, 'reason', 3, 200, 'Le motif de l’annulation'));
+        $this->actions->cancel($admin, $reservation, (string) $this->text($body, 'reason', 3, 200, 'Le motif de l’annulation'), ($body['clientRequest'] ?? false) === true);
 
         return $this->reservation($reservation, $admin);
     }

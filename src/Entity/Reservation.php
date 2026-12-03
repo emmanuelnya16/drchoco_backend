@@ -3,6 +3,7 @@
 namespace App\Entity;
 
 use App\Repository\ReservationRepository;
+use App\Reservation\DepositRules;
 use Doctrine\Common\Collections\ArrayCollection;
 use Doctrine\Common\Collections\Collection;
 use Doctrine\ORM\Mapping as ORM;
@@ -28,6 +29,8 @@ class Reservation
     public const STATUS_RESERVED = 'reserved';
     public const STATUS_PENDING_VALIDATION = 'pending_validation';
     public const STATUS_PAYMENT_REJECTED = 'payment_rejected';
+    /** Acompte validé (02/12/2026) : le reste se paie en une fois avant `balanceDueAt` (échéance dans `expiresAt`). */
+    public const STATUS_DEPOSIT_PAID = 'deposit_paid';
     public const STATUS_CONFIRMED = 'confirmed';
     public const STATUS_PREPARING = 'preparing';
     public const STATUS_HANDED_TO_AGENCY = 'handed_to_agency';
@@ -40,11 +43,17 @@ class Reservation
 
     public const FINAL_STATUSES = [self::STATUS_DELIVERED, self::STATUS_PICKED_UP, self::STATUS_EXPIRED, self::STATUS_CANCELLED];
 
-    /** En attente du paiement du client : seuls ces statuts expirent à l'échéance. */
+    /** En attente du premier paiement du client (rien n'est encore payé). */
     public const AWAITING_PAYMENT = [self::STATUS_RESERVED, self::STATUS_PAYMENT_REJECTED];
 
-    /** Annulables par le client lui-même (contrat §10.8). */
-    public const CLIENT_CANCELLABLE = [self::STATUS_RESERVED, self::STATUS_PAYMENT_REJECTED, self::STATUS_PENDING_VALIDATION, self::STATUS_CONFIRMED];
+    /**
+     * Un paiement du client est attendu avant l'échéance (`expiresAt`) : le premier, ou le reste après l'acompte. Seuls
+     * ces statuts expirent ; un acompte validé est alors rendu en MALOWS (App\Wallet\CoinWallet::convertDeposit).
+     */
+    public const PAYMENT_DUE = [self::STATUS_RESERVED, self::STATUS_PAYMENT_REJECTED, self::STATUS_DEPOSIT_PAID];
+
+    /** Annulables par le client lui-même (contrat §10.8) ; après l'acompte, il est rendu en MALOWS (pas de remboursement). */
+    public const CLIENT_CANCELLABLE = [self::STATUS_RESERVED, self::STATUS_PAYMENT_REJECTED, self::STATUS_PENDING_VALIDATION, self::STATUS_DEPOSIT_PAID, self::STATUS_CONFIRMED];
 
     /**
      * Le client peut confirmer avoir reçu son colis (« J'ai bien reçu mon colis ») : colis prêt, remis à l'agence, en
@@ -54,7 +63,7 @@ class Reservation
         self::STATUS_READY_FOR_PICKUP, self::STATUS_HANDED_TO_AGENCY, self::STATUS_IN_DELIVERY, self::STATUS_DELIVERED, self::STATUS_PICKED_UP,
     ];
 
-    /** Paiement validé par la boutique (chiffre « confirmé » des clients et du tableau de bord). */
+    /** Paiement validé EN ENTIER par la boutique (chiffre « confirmé » des clients et du tableau de bord). */
     public const PAID_STATUSES = [
         self::STATUS_CONFIRMED, self::STATUS_PREPARING, self::STATUS_HANDED_TO_AGENCY, self::STATUS_READY_FOR_PICKUP,
         self::STATUS_IN_DELIVERY, self::STATUS_DELIVERED, self::STATUS_PICKED_UP,
@@ -173,9 +182,30 @@ class Reservation
     #[ORM\Column(type: 'datetime_immutable', nullable: true)]
     private ?\DateTimeImmutable $rejectedAt = null;
 
-    /** Paiement validé par la boutique (P6). */
+    /** Paiement validé par la boutique (P6), EN ENTIER : jamais posé pour un simple acompte. */
     #[ORM\Column(type: 'datetime_immutable', nullable: true)]
     private ?\DateTimeImmutable $paidAt = null;
+
+    // Acomptes (02/12/2026, App\Reservation\DepositRules)
+    /** Part choisie par le client pour son premier paiement (20, 50, 75 ou 100 %) ; null : pas encore choisie. */
+    #[ORM\Column(type: 'smallint', nullable: true)]
+    private ?int $depositPercent = null;
+
+    /** Montant déjà payé et validé par la boutique (acompte, puis total). */
+    #[ORM\Column(type: 'integer', options: ['default' => 0])]
+    private int $amountPaid = 0;
+
+    /** Date limite du reste, fixée à la réservation (réglage `deposit.balanceDays`), repoussée si l'acompte est validé tard. */
+    #[ORM\Column(type: 'datetime_immutable', nullable: true)]
+    private ?\DateTimeImmutable $balanceDueAt = null;
+
+    /** Rappel « reste à payer » (2 jours avant) déjà envoyé. */
+    #[ORM\Column(type: 'datetime_immutable', nullable: true)]
+    private ?\DateTimeImmutable $balanceRemindedAt = null;
+
+    /** Acompte perdu (reste non payé à temps, ou annulation par le client) : MALOWS donnés à la place ; null sinon. */
+    #[ORM\Column(type: 'integer', nullable: true)]
+    private ?int $depositCredit = null;
 
     /** Remboursement fait, ou constaté inutile (fausse capture), par un super admin (P9). */
     #[ORM\Column(type: 'datetime_immutable', nullable: true)]
@@ -262,19 +292,121 @@ class Reservation
 
     public function isFinal(): bool { return \in_array($this->status, self::FINAL_STATUSES, true); }
     public function isAwaitingPayment(): bool { return \in_array($this->status, self::AWAITING_PAYMENT, true); }
-    public function isCancellableByClient(): bool { return \in_array($this->status, self::CLIENT_CANCELLABLE, true); }
-    public function isOverdue(\DateTimeImmutable $now): bool { return $this->isAwaitingPayment() && $this->expiresAt <= $now; }
+    /** Un paiement est attendu avant l'échéance : le premier, ou le reste après l'acompte. */
+    public function isPaymentDue(): bool { return \in_array($this->status, self::PAYMENT_DUE, true); }
+    public function isOverdue(\DateTimeImmutable $now): bool { return $this->isPaymentDue() && $this->expiresAt <= $now; }
 
     /**
-     * Annulée alors que le paiement était validé, ou qu'une preuve attendait encore d'être examinée (même effacée depuis) :
-     * la boutique doit vérifier et rembourser, jusqu'à ce qu'un super admin close le remboursement.
+     * Annulable par le client maintenant. Preuve du reste en cours de vérification : non (la boutique répond d'abord,
+     * sinon le client pourrait perdre son acompte alors que tout est payé).
+     */
+    public function isCancellableByClient(): bool
+    {
+        return \in_array($this->status, self::CLIENT_CANCELLABLE, true)
+            && !($this->status === self::STATUS_PENDING_VALIDATION && $this->hasDeposit());
+    }
+
+    /**
+     * Annulée alors qu'un paiement était validé (tout, ou un acompte qui n'a pas été rendu en MALOWS), ou qu'une preuve
+     * attendait encore d'être examinée (même effacée depuis) : la boutique doit vérifier et rembourser, jusqu'à ce qu'un
+     * super admin close le remboursement.
      */
     public function isRefundDue(): bool
     {
         $last = $this->proofs->last();
 
         return $this->status === self::STATUS_CANCELLED && $this->refundSettledAt === null
-            && ($this->paidAt !== null || ($last instanceof ReservationProof && $last->getStatus() === ReservationProof::STATUS_PENDING));
+            && ($this->refundAmount() > 0 || ($last instanceof ReservationProof && $last->getStatus() === ReservationProof::STATUS_PENDING));
+    }
+
+    /**
+     * Montant validé à rendre au client s'il est annulé, sans l'acompte rendu en MALOWS : 0 pour un acompte seul,
+     * le reste payé si le client annule après avoir tout payé par acompte puis reste.
+     */
+    public function refundAmount(): int
+    {
+        return max(0, $this->paidSoFar() - $this->convertedDeposit());
+    }
+
+    /** Capture encore en attente d'examen (montant attendu) : à vérifier sur le compte marchand avant de rembourser. */
+    public function pendingProofAmount(): int
+    {
+        $last = $this->proofs->last();
+
+        return $last instanceof ReservationProof && $last->getStatus() === ReservationProof::STATUS_PENDING ? $last->getAmount() : 0;
+    }
+
+    /** Acompte validé par la boutique (preuve d'acompte acceptée), même une fois le reste payé ; 0 sans acompte. */
+    public function validatedDeposit(): int
+    {
+        foreach ($this->proofs as $proof) {
+            if ($proof->getKind() === ReservationProof::KIND_DEPOSIT && $proof->getStatus() === ReservationProof::STATUS_ACCEPTED) {
+                return $proof->getAmount();
+            }
+        }
+
+        return 0;
+    }
+
+    /**
+     * Acompte que le client perd s'il annule maintenant (ou si le reste n'est pas payé à temps) : rendu en MALOWS,
+     * jamais remboursé. Après le paiement du reste, l'acompte reste perdu en cas d'annulation par le client (seul le
+     * reste est remboursé) : payer le reste puis annuler ne rend pas l'acompte en argent. 0 : rien à perdre.
+     */
+    public function forfeitableDeposit(): int
+    {
+        if ($this->depositCredit !== null || $this->isFinal()) {
+            return 0;
+        }
+        if ($this->hasDeposit()) {
+            return $this->amountPaid;
+        }
+
+        return $this->paidAt !== null ? min($this->validatedDeposit(), $this->paidSoFar()) : 0;
+    }
+
+    /** Acompte déjà rendu en MALOWS (FCFA) ; 0 sinon. */
+    public function convertedDeposit(): int
+    {
+        if ($this->depositCredit === null) {
+            return 0;
+        }
+
+        return $this->paidAt === null ? $this->amountPaid : min($this->validatedDeposit(), $this->paidSoFar());
+    }
+
+    /**
+     * Montant déjà payé et validé. Réservations validées avant les acomptes (ou forcées dans les tests) : paiement
+     * validé sans montant enregistré = tout le total.
+     */
+    public function paidSoFar(): int
+    {
+        return $this->paidAt !== null ? max($this->amountPaid, $this->total) : $this->amountPaid;
+    }
+
+    /** Reste à payer (0 une fois tout payé, ou une fois la réservation terminée : plus rien n'est dû). */
+    public function balanceDue(): int
+    {
+        return $this->paidAt !== null || $this->isFinal() ? 0 : max(0, $this->total - $this->amountPaid);
+    }
+
+    /** Acompte validé, reste pas encore validé. */
+    public function hasDeposit(): bool
+    {
+        return $this->paidAt === null && $this->amountPaid > 0;
+    }
+
+    /**
+     * Étape du paiement : premier versement, reste attendu après l'acompte, ou tout payé. Réservation terminée sans
+     * paiement complet (expirée, annulée) : plus rien n'est attendu, jamais « reste attendu ».
+     */
+    public function paymentStage(): string
+    {
+        return match (true) {
+            $this->paidAt !== null                    => 'paid',
+            $this->hasDeposit() && !$this->isFinal() => 'balance',
+            default                                   => 'first',
+        };
     }
 
     /** « J'ai bien reçu mon colis » encore possible : colis remis ou en route, pas encore confirmé par le client. */
@@ -398,7 +530,8 @@ class Reservation
     public function getTotal(): int { return $this->total; }
     public function getDeliveryFeePayment(): string { return $this->deliveryFeePayment; }
     /**
-     * `total` : montant à payer maintenant. Frais payés à la livraison : il n'en tient pas compte (contrat §10.1).
+     * `total` : montant à payer avant la remise (en une fois, ou acompte puis reste). Frais payés à la livraison : il
+     * n'en tient pas compte (contrat §10.1).
      * Réduction des pièces : sur les articles seulement, jamais sur les frais de livraison.
      */
     public function setAmounts(int $subtotal, int $deliveryFee, string $feePayment, int $coinsUsed = 0, int $coinsDiscount = 0): static
@@ -433,6 +566,21 @@ class Reservation
     public function setRejection(?string $reason, ?\DateTimeImmutable $at): static { $this->rejectionReason = $reason; $this->rejectedAt = $at; return $this; }
     public function getPaidAt(): ?\DateTimeImmutable { return $this->paidAt; }
     public function setPaidAt(?\DateTimeImmutable $v): static { $this->paidAt = $v; return $this; }
+
+    public function getDepositPercent(): ?int { return $this->depositPercent; }
+    public function setDepositPercent(?int $v): static { $this->depositPercent = $v; return $this; }
+    public function getAmountPaid(): int { return $this->amountPaid; }
+    public function setAmountPaid(int $v): static { $this->amountPaid = max(0, $v); return $this; }
+    /** Date limite du reste (réservations d'avant les acomptes : 7 jours après la réservation). */
+    public function getBalanceDueAt(): \DateTimeImmutable
+    {
+        return $this->balanceDueAt ?? $this->createdAt->modify(sprintf('+%d days', DepositRules::DEFAULT_BALANCE_DAYS));
+    }
+    public function setBalanceDueAt(?\DateTimeImmutable $v): static { $this->balanceDueAt = $v; return $this; }
+    public function getBalanceRemindedAt(): ?\DateTimeImmutable { return $this->balanceRemindedAt; }
+    public function setBalanceRemindedAt(?\DateTimeImmutable $v): static { $this->balanceRemindedAt = $v; return $this; }
+    public function getDepositCredit(): ?int { return $this->depositCredit; }
+    public function setDepositCredit(?int $v): static { $this->depositCredit = $v; return $this; }
     public function getPackageReadyAt(): ?\DateTimeImmutable { return $this->packageReadyAt; }
 
     /**

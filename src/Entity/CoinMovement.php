@@ -29,6 +29,11 @@ class CoinMovement
     public const REASON_REFERRAL_PURCHASE = 'referral_buy';
     /** Lien partagé (au plus une fois tous les 7 jours). */
     public const REASON_SHARE = 'share';
+    /**
+     * Acompte perdu (reste non payé à temps, ou réservation annulée par le client après l'acompte) : rendu en MALOWS,
+     * jamais remboursé (02/12/2026). Pas un gain : c'est l'argent du client.
+     */
+    public const REASON_DEPOSIT = 'deposit';
 
     /** Raisons qui sont des gains (les MALOWS rendus ne sont pas un gain : ils annulent une dépense). */
     public const EARNINGS = [self::REASON_WELCOME, self::REASON_PURCHASE, self::REASON_REFERRAL_SIGNUP, self::REASON_REFERRAL_PURCHASE, self::REASON_SHARE];

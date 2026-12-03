@@ -7,15 +7,19 @@ use App\Entity\Reservation;
 use App\Entity\ReservationEvent;
 use App\Entity\ReservationItem;
 use App\Media\PrivateMediaStorage;
+use App\Settings\PublicSettingsProvider;
 
 /**
  * Réservation telle que le front l'attend (src/lib/api/schemas/reservation.ts, contrat §10.4), avec les
  * ajouts de la P5 : `shopCity`, `pickupShop`, `deliveryFeePayment`, prix de l'agence ; et de la P6 : photos du
- * colis (`packagePhotos`, `packageReadyAt`, `packagePhotoThumb`).
+ * colis (`packagePhotos`, `packageReadyAt`, `packagePhotoThumb`) ; des acomptes (02/12/2026) : bloc `payment`.
  */
 final class ReservationNormalizer
 {
-    public function __construct(private readonly PrivateMediaStorage $media) {}
+    public function __construct(
+        private readonly PrivateMediaStorage $media,
+        private readonly PublicSettingsProvider $settings,
+    ) {}
 
     /** @return array<string, mixed> fiche complète */
     public function detail(Reservation $r, \DateTimeImmutable $now): array
@@ -39,6 +43,7 @@ final class ReservationNormalizer
             'cancellable'        => $r->isCancellableByClient(),
             'cancelDeadline'     => null,
             'timeline'           => array_map($this->event(...), $r->getEvents()->toArray()),
+            'payment'            => $this->payment($r),
             'packagePhotos'      => $this->packagePhotos($r, $now),
             'packageReadyAt'     => $r->getPackageReadyAt() !== null ? ApiDate::format($r->getPackageReadyAt()) : null,
             'customer'           => [
@@ -95,10 +100,14 @@ final class ReservationNormalizer
                 'operator'      => $proof->getOperator(),
                 'payerPhone'    => $proof->getPayerPhone(),
                 'transactionId' => $proof->getTransactionId(),
+                // Paiement prouvé : tout le total, l'acompte ou le reste, et le montant attendu (02/12/2026)
+                'kind'          => $proof->getKind(),
+                'amount'        => $proof->getAmount(),
             ], fn ($v) => $v !== null);
         }
 
-        if ($r->getStatus() === Reservation::STATUS_PAYMENT_REJECTED && $r->getRejectionReason() !== null) {
+        // Preuve refusée : premier paiement (payment_rejected), ou reste après l'acompte (retour à deposit_paid)
+        if (\in_array($r->getStatus(), [Reservation::STATUS_PAYMENT_REJECTED, Reservation::STATUS_DEPOSIT_PAID], true) && $r->getRejectionReason() !== null) {
             $data['rejection'] = [
                 'reason'     => $r->getRejectionReason(),
                 'rejectedAt' => ApiDate::format($r->getRejectedAt() ?? $r->getUpdatedAt()),
@@ -129,13 +138,26 @@ final class ReservationNormalizer
             'city'              => $this->city($r),
             'shopCity'          => $r->getShopCity(),
         ];
-        if ($r->isAwaitingPayment()) {
+        if ($r->isPaymentDue()) {
             $data['expiresAt'] = ApiDate::format($r->getExpiresAt());
+        }
+        // Acompte validé, reste à payer : montants de la carte (« Reste 35 600 FCFA avant le … »)
+        if ($r->hasDeposit() && !$r->isFinal()) {
+            $data['amountPaid'] = $r->getAmountPaid();
+            $data['balanceDue'] = $r->balanceDue();
+            // Preuve du reste refusée : la carte propose « Renvoyer ma preuve »
+            if ($r->getStatus() === Reservation::STATUS_DEPOSIT_PAID && $r->getRejectionReason() !== null) {
+                $data['balanceRejected'] = true;
+            }
         }
         if (\in_array($r->getStatus(), [Reservation::STATUS_EXPIRED, Reservation::STATUS_CANCELLED], true)) {
             $reached = $this->reachedStatus($r);
             if ($reached !== null) {
                 $data['reachedStatus'] = $reached;
+            }
+            // Acompte perdu (reste non payé à temps, annulation par le client) : MALOWS donnés à la place
+            if ($r->getDepositCredit() !== null) {
+                $data['depositCredit'] = $r->getDepositCredit();
             }
         }
 
@@ -173,14 +195,52 @@ final class ReservationNormalizer
     }
 
     /**
+     * Paiement de la réservation (acomptes, 02/12/2026) :
+     *  - `stage` : `first` (premier paiement attendu), `balance` (acompte validé, reste attendu), `paid` (tout payé) ;
+     *  - `percent` : part choisie au premier paiement (null : pas encore choisie) ;
+     *  - `amountPaid`, `balanceDue` : déjà validé, reste à payer ; `balanceDueAt` : date limite du reste ;
+     *  - `depositCredit` : MALOWS donnés à la place de l'acompte perdu (null sinon) ; `depositAmount` : acompte validé
+     *    (même une fois le reste payé ; null sans acompte) ;
+     *  - `choices` : au premier paiement seulement, parts proposées et montant exact de chacune (arrondi du serveur).
+     *
+     * @return array<string, mixed>
+     */
+    private function payment(Reservation $r): array
+    {
+        $payment = [
+            'stage'         => $r->paymentStage(),
+            'percent'       => $r->getDepositPercent(),
+            'amountPaid'    => $r->paidSoFar(),
+            'balanceDue'    => $r->balanceDue(),
+            'balanceDueAt'  => ApiDate::format($r->getBalanceDueAt()),
+            'depositCredit' => $r->getDepositCredit(),
+            'depositAmount' => $r->validatedDeposit() > 0 ? $r->validatedDeposit() : null,
+        ];
+        if ($payment['stage'] === 'first' && !$r->isFinal()) {
+            $choices = [];
+            foreach ($this->settings->depositRules()->choices as $percent) {
+                $amount = DepositRules::amountFor($r->getTotal(), $percent);
+                if ($percent < 100 && $amount >= $r->getTotal()) {
+                    continue; // petit total : la part revient au total, seul « 100 % » est proposé
+                }
+                $choices[] = ['percent' => $percent, 'amount' => $amount];
+            }
+            $payment['choices'] = $choices;
+        }
+
+        return $payment;
+    }
+
+    /**
      * Réservation expirée ou annulée : dernière étape du parcours atteinte avant l'arrêt (barre de progression du
-     * front). Un rejet du paiement compte comme « paiement envoyé » (même règle que reachedStatusFromTimeline).
+     * front). Un rejet du paiement compte comme « paiement envoyé » (même règle que reachedStatusFromTimeline) ; un
+     * acompte validé (puis reste rejeté) comme « acompte payé ».
      */
     private function reachedStatus(Reservation $r): ?string
     {
         $path = $r->isPickup()
-            ? [Reservation::STATUS_RESERVED, Reservation::STATUS_PENDING_VALIDATION, Reservation::STATUS_CONFIRMED, Reservation::STATUS_PREPARING, Reservation::STATUS_READY_FOR_PICKUP, Reservation::STATUS_PICKED_UP]
-            : [Reservation::STATUS_RESERVED, Reservation::STATUS_PENDING_VALIDATION, Reservation::STATUS_CONFIRMED, Reservation::STATUS_PREPARING, Reservation::STATUS_HANDED_TO_AGENCY, Reservation::STATUS_IN_DELIVERY, Reservation::STATUS_DELIVERED];
+            ? [Reservation::STATUS_RESERVED, Reservation::STATUS_PENDING_VALIDATION, Reservation::STATUS_DEPOSIT_PAID, Reservation::STATUS_CONFIRMED, Reservation::STATUS_PREPARING, Reservation::STATUS_READY_FOR_PICKUP, Reservation::STATUS_PICKED_UP]
+            : [Reservation::STATUS_RESERVED, Reservation::STATUS_PENDING_VALIDATION, Reservation::STATUS_DEPOSIT_PAID, Reservation::STATUS_CONFIRMED, Reservation::STATUS_PREPARING, Reservation::STATUS_HANDED_TO_AGENCY, Reservation::STATUS_IN_DELIVERY, Reservation::STATUS_DELIVERED];
         $events = $r->getEvents()->toArray();
         for ($i = \count($events) - 1; $i >= 0; --$i) {
             $event = $events[$i];

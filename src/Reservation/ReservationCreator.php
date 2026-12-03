@@ -587,6 +587,8 @@ final class ReservationCreator
 
         $hours = max(1, min(72, (int) $settings['reservationHoldHours']));
         $reservation->setHold($hours, $now->modify(sprintf('+%d hours', $hours)));
+        // Acompte possible : date limite du reste fixée dès maintenant (réglage du jour de la réservation)
+        $reservation->setBalanceDueAt($now->modify(sprintf('+%d days', $this->settings->depositRules()->balanceDays)));
 
         if ($plan['mode'] === Reservation::MODE_PICKUP) {
             $reservation->setPickupShop($plan['pickupShop']);
@@ -633,7 +635,7 @@ final class ReservationCreator
 
         // Rien à payer maintenant (articles entièrement réglés avec les pièces) : confirmée tout de suite
         if ($reservation->getTotal() === 0 && $reservation->getCoinsUsed() > 0) {
-            $reservation->setPaidAt($now);
+            $reservation->setPaidAt($now)->setDepositPercent(100);
             $reservation->record(Reservation::STATUS_CONFIRMED, Reservation::ACTOR_SYSTEM, 'Montant entièrement réglé avec vos pièces.', $now);
         }
 

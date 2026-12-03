@@ -88,7 +88,8 @@ final class CustomerManager
             // capture, la boutique ne pourrait plus rendre son argent au client.
             $open = $db->fetchFirstColumn(
                 'SELECT r.ref FROM reservations r WHERE r.user_id = ? AND (r.status NOT IN (?) OR (r.status = ? AND r.refund_settled_at IS NULL
-                 AND (r.paid_at IS NOT NULL OR EXISTS (SELECT 1 FROM reservation_proofs p WHERE p.reservation_id = r.id AND p.status = ?)))) ORDER BY r.id',
+                 AND (r.paid_at IS NOT NULL OR (r.amount_paid > 0 AND r.deposit_credit IS NULL)
+                      OR EXISTS (SELECT 1 FROM reservation_proofs p WHERE p.reservation_id = r.id AND p.status = ?)))) ORDER BY r.id',
                 [$id, Reservation::FINAL_STATUSES, Reservation::STATUS_CANCELLED, ReservationProof::STATUS_PENDING],
                 [ParameterType::INTEGER, ArrayParameterType::STRING, ParameterType::STRING, ParameterType::STRING],
             );

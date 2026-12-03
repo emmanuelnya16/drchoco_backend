@@ -20,6 +20,11 @@ class ReservationProof
     public const STATUS_REJECTED = 'rejected';
     public const STATUS_SUPERSEDED = 'superseded';
 
+    /** Paiement prouvé (02/12/2026) : tout le total, l'acompte, ou le reste après l'acompte. */
+    public const KIND_FULL = 'full';
+    public const KIND_DEPOSIT = 'deposit';
+    public const KIND_BALANCE = 'balance';
+
     #[ORM\Id]
     #[ORM\GeneratedValue]
     #[ORM\Column(type: 'integer')]
@@ -64,6 +69,14 @@ class ReservationProof
     #[ORM\Column(type: 'datetime_immutable')]
     private \DateTimeImmutable $uploadedAt;
 
+    /** Montant attendu pour ce paiement (FCFA) ; null : preuve d'avant les acomptes (tout le total). */
+    #[ORM\Column(type: 'integer', nullable: true)]
+    private ?int $amount = null;
+
+    /** KIND_* ; null : preuve d'avant les acomptes (KIND_FULL). */
+    #[ORM\Column(type: 'string', length: 10, nullable: true)]
+    private ?string $kind = null;
+
     public function __construct(
         Reservation $reservation,
         string $storagePath,
@@ -107,4 +120,9 @@ class ReservationProof
     public function getStatus(): string { return $this->status; }
     public function setStatus(string $v): static { $this->status = $v; return $this; }
     public function getUploadedAt(): \DateTimeImmutable { return $this->uploadedAt; }
+
+    public function getKind(): string { return $this->kind ?? self::KIND_FULL; }
+    /** Montant attendu ; preuve d'avant les acomptes : le total de la réservation. */
+    public function getAmount(): int { return $this->amount ?? $this->reservation->getTotal(); }
+    public function setPayment(string $kind, int $amount): static { $this->kind = $kind; $this->amount = $amount; return $this; }
 }

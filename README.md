@@ -134,12 +134,22 @@ Trois rôles : **owner** (propriétaire) et **manager** (gérant) sont super adm
 - Photos d’articles, de catégories et de looks : seulement celles importées sur Cloudinary, ou un chemin du site (`/images/…`).
 - Images : `POST /api/admin/media` (JPEG, PNG ou WebP, 5 Mo au plus ; 60 en 10 min et 300 par jour et par compte) les envoie sur Cloudinary, dossiers `drchoco/products`, `drchoco/categories`, `drchoco/looks`. Le front y envoie les photos choisies dans l’administration. Sur l’hébergement, `upload_max_filesize` et `post_max_size` (PHP) doivent dépasser 5 Mo.
 
+## Acomptes : payer en plusieurs fois (02/12/2026)
+
+- Au premier paiement, le client choisit la part payée tout de suite : **20, 50, 75 ou 100 %** du total (réglage `deposit.choices`, 20 % au minimum), à payer dans le délai habituel (`reservationHoldHours`, 24 h). Montant d’une part : arrondi à la centaine de FCFA supérieure (`App\Reservation\DepositRules`). Le champ multipart `percent` accompagne la capture (absent = 100 %, ancienne app).
+- Acompte validé par le super admin → statut **`deposit_paid`** (« Acompte reçu ») : le reste se paie **en une seule fois**, par Mobile Money avec une capture, au plus tard **`deposit.balanceDays` (7) jours après la réservation** (au moins 24 h si l’acompte est validé tard). L’échéance est dans `expiresAt`. Aucune préparation avant le paiement complet ; `paid_at` = paiement complet seulement.
+- Reste non payé à temps (tâche `app:reservations:expire`), ou annulation **par le client** après l’acompte : **pas de remboursement**, l’acompte est rendu en **MALOWS** (montant ÷ 2, mouvement `deposit`, une seule fois) et les articles sont remis en vente. Même une fois le reste payé, une annulation par le client garde l’acompte en MALOWS : seul le reste est remboursé (payer le reste puis annuler ne rend pas l’acompte en argent). Le client doit confirmer (`acceptDepositLoss: true`), sinon `409 DEPOSIT_WOULD_BE_LOST` (`details` : `amountPaid`, `coins`, `refund`). Pendant la vérification du reste, pas d’annulation. Annulation **par la boutique** : l’acompte est à rembourser (`refundAmount` ; capture jamais examinée : `refundToCheck`) ; à la demande du client (téléphone…), `cancel` avec `clientRequest: true` rend l’acompte en MALOWS.
+- Reste refusé : retour à `deposit_paid` avec le motif, échéance jamais raccourcie (au moins 6 h). Validation du reste sans capture : `validate-payment` avec `expectedStatus: "deposit_paid"`.
+- API : bloc `payment` dans la fiche (`stage` first/balance/paid, `percent`, `amountPaid`, `balanceDue`, `balanceDueAt`, `depositCredit`, `choices` au premier paiement), `proof.kind`/`proof.amount`, `amountPaid`/`balanceDue` dans les listes ; réglages publics `deposit` ; `PATCH /api/admin/settings` `{deposit: {choices, balanceDays}}`.
+- Rappels (`app:reservations:remind`) : reste dû dans moins de 2 jours, puis dans moins de 2 h. Notifications : « Acompte validé ✓ », « Reste à payer », acompte rendu en MALOWS.
+- Migrations : `Version20261202110000` (colonnes), `Version20261202120000` (textes des pages publiées : conditions générales, annulation, aide, FAQ ; seuls les passages restés ceux de départ sont remplacés). **Mettre le front en ligne avant ou en même temps que le backend.**
+
 ## Réservations et paiement Mobile Money (P5)
 
 - Une réservation ne contient que des articles d’**une seule ville** (Yaoundé ou Douala) ; sinon `422 MIXED_CITIES`.
 - **Retrait** à la boutique de cette ville (gratuit). **Livraison** : à domicile dans la ville de la boutique (prix `homeDeliveryFee` de la boutique), sinon par une **agence** choisie par le client, au prix de cette agence (champ `fee` de l’agence ; vide = prix de sa ville). Une agence peut être réservée à une boutique de départ (`departure_city`). Les boutiques (adresse, horaires, prix de livraison à domicile) sont dans les réglages publics (`shops`).
 - Le stock est retiré à la réservation, sous verrou (deux clients ne peuvent pas prendre la dernière pièce), et remis en vente une seule fois si la réservation expire ou est annulée.
-- Délai de paiement : `reservationHoldHours` (24 h). Une réservation « en attente de validation » (preuve envoyée) n’expire jamais.
+- Délai de paiement : `reservationHoldHours` (24 h) ; après un acompte, date limite du reste (voir « Acomptes »). Une réservation « en attente de validation » (preuve envoyée) n’expire jamais.
 - Limites par client (P9) : 10 pièces par article et 30 par réservation, 5 réservations ouvertes (non payées ou à vérifier) et 60 pièces en tout, 10 réservations par heure et 30 par jour. Le montant confirmé par le client (`expectedTotal`) doit être encore juste, sinon `409 PRICE_CHANGED` et rien n’est réservé.
 - Preuves de paiement : `POST /api/reservations/{ref}/proof` (JPEG, PNG ou WebP, 10 Mo, 12 000 pixels de côté et 40 mégapixels au plus ; 20 envois par heure et 15 captures acceptées par jour et par client). Rangées **hors du site public** dans `var/private/proofs/`, sans leurs métadonnées (GPS, appareil, images cachées), servies par des liens signés valables 1 h (`/api/media/private/proofs/{id}`). Une même image ne peut pas payer deux réservations, même légèrement modifiée (métadonnées). Effacées après 12 mois (empreinte gardée). À sauvegarder avec la base. Sur l’hébergement, `upload_max_filesize` doit dépasser 11 Mo et `post_max_size` 31 Mo (3 photos du colis).
 - Routes client : `POST /api/reservations` (en-tête `Idempotency-Key`), `GET /api/reservations?status=reserved`, `GET /api/reservations?scope=active|done&page=`, `GET /api/reservations/summary`, `GET /api/reservations/{ref}`, `POST /api/reservations/{ref}/proof`, `POST /api/reservations/{ref}/cancel`. La réservation d’un autre client répond 404.
@@ -147,8 +157,8 @@ Trois rôles : **owner** (propriétaire) et **manager** (gérant) sont super adm
 
 ### Tâches planifiées des réservations (cPanel)
 
-- Toutes les 5 minutes : `php bin/console app:reservations:expire` (réservations non payées à l’échéance → expirées, articles remis en vente).
-- Toutes les 15 minutes : `php bin/console app:reservations:remind` (rappel, une seule fois, quand il reste moins de 2 h).
+- Toutes les 5 minutes : `php bin/console app:reservations:expire` (réservations non payées à l’échéance → expirées, articles remis en vente ; reste non payé après un acompte : acompte rendu en MALOWS).
+- Toutes les 15 minutes : `php bin/console app:reservations:remind` (rappel, une seule fois, quand il reste moins de 2 h ; reste après un acompte : aussi 2 jours avant).
 
 ## Gestion des réservations par l’équipe (P6)
 

@@ -19,7 +19,7 @@ use Symfony\Component\Lock\LockFactory;
  *
  *     php bin/console app:reservations:expire
  */
-#[AsCommand(name: 'app:reservations:expire', description: 'Expire les réservations non payées à l’échéance et remet leurs articles en vente.')]
+#[AsCommand(name: 'app:reservations:expire', description: 'Expire les réservations non payées à l’échéance (acompte rendu en MALOWS) et remet leurs articles en vente.')]
 final class ExpireReservationsCommand extends Command
 {
     public function __construct(

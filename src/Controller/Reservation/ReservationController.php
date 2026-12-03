@@ -63,7 +63,8 @@ final class ReservationController
             if ($status !== Reservation::STATUS_RESERVED) {
                 throw ApiException::validation(['status' => 'Seul le statut « reserved » peut être demandé ici.'], 'Cette liste n’existe pas.');
             }
-            $waiting = $this->reservations->findForUserByStatus($user, Reservation::AWAITING_PAYMENT, self::PENDING_MAX);
+            // Paiement attendu : premier paiement, ou reste après l'acompte (02/12/2026)
+            $waiting = $this->reservations->findForUserByStatus($user, Reservation::PAYMENT_DUE, self::PENDING_MAX);
             $this->reservations->preload($waiting, ['items', 'events', 'proofs', 'packagePhotos']);
 
             return ApiJson::privateNoCache(array_map(fn (Reservation $r) => $this->normalizer->detail($r, $now), $waiting));
@@ -92,8 +93,8 @@ final class ReservationController
         $this->lifecycle->expireDue($user);
         $open = $this->reservations->findForUserByStatus($user, array_values(array_diff([
             Reservation::STATUS_RESERVED, Reservation::STATUS_PENDING_VALIDATION, Reservation::STATUS_PAYMENT_REJECTED,
-            Reservation::STATUS_CONFIRMED, Reservation::STATUS_PREPARING, Reservation::STATUS_HANDED_TO_AGENCY,
-            Reservation::STATUS_READY_FOR_PICKUP, Reservation::STATUS_IN_DELIVERY,
+            Reservation::STATUS_DEPOSIT_PAID, Reservation::STATUS_CONFIRMED, Reservation::STATUS_PREPARING,
+            Reservation::STATUS_HANDED_TO_AGENCY, Reservation::STATUS_READY_FOR_PICKUP, Reservation::STATUS_IN_DELIVERY,
         ], Reservation::FINAL_STATUSES)));
         usort($open, fn (Reservation $a, Reservation $b) => $b->getUpdatedAt() <=> $a->getUpdatedAt() ?: $b->getId() <=> $a->getId());
 
@@ -101,7 +102,7 @@ final class ReservationController
         $last = null;
         $items = [];
         foreach ($open as $r) {
-            if (\in_array($r->getStatus(), [...Reservation::AWAITING_PAYMENT, Reservation::STATUS_READY_FOR_PICKUP], true)) {
+            if (\in_array($r->getStatus(), [...Reservation::PAYMENT_DUE, Reservation::STATUS_READY_FOR_PICKUP], true)) {
                 ++$needsAction;
             }
             $items[] = ['ref' => $r->getRef(), 'status' => $r->getStatus(), 'updatedAt' => ApiDate::format($r->getUpdatedAt()), 'hasPackagePhotos' => $r->getPackageReadyAt() !== null];
@@ -136,7 +137,11 @@ final class ReservationController
         return ApiJson::noStore(['status' => $reservation->getStatus(), 'proof' => $detail['proof'], 'reservation' => $detail], 201);
     }
 
-    /** POST /api/reservations/{ref}/cancel — corps `{reason?}`, `{}` ou vide. */
+    /**
+     * POST /api/reservations/{ref}/cancel — corps `{reason?, acceptDepositLoss?}`, `{}` ou vide. Acompte validé : il est
+     * rendu en MALOWS, jamais remboursé ; sans `acceptDepositLoss: true`, 409 DEPOSIT_WOULD_BE_LOST (montant et MALOWS
+     * dans `details`) : une ancienne version de l'app, qui promet un remboursement, ne fait pas perdre l'acompte en silence.
+     */
     #[Route('/reservations/{ref}/cancel', name: 'api_reservations_cancel', methods: ['POST'])]
     public function cancel(string $ref, Request $request, #[CurrentUser] User $user): JsonResponse
     {
@@ -147,7 +152,7 @@ final class ReservationController
             throw ApiException::validation(['reason' => 'Le motif ne doit pas dépasser 200 caractères.'], 'Le motif ne doit pas dépasser 200 caractères.');
         }
 
-        $this->lifecycle->cancelByClient($reservation, $reason !== '' ? $reason : null);
+        $this->lifecycle->cancelByClient($reservation, $reason !== '' ? $reason : null, ($body['acceptDepositLoss'] ?? false) === true);
 
         return ApiJson::noStore(['status' => $reservation->getStatus(), 'reservation' => $this->detail($reservation)]);
     }

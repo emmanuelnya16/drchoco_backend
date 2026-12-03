@@ -5,11 +5,14 @@ namespace App\Push;
 use App\Entity\Admin;
 use App\Entity\Reservation;
 use App\Entity\ReservationPackagePhoto;
+use App\Entity\ReservationProof;
 use App\Media\PrivateMediaStorage;
 
 /**
  * Textes des notifications des réservations (contrat §2.11, P7), en français, heures du Cameroun (Africa/Douala).
  * Le client ne reçoit que la référence (jamais son téléphone) ; l'équipe reçoit aussi le nom et le montant.
+ * Acomptes (02/12/2026) : un paiement en une fois garde exactement les mêmes textes ; l'acompte, le reste et l'acompte
+ * rendu en MALOWS ont les leurs.
  */
 final class ReservationPushMessages
 {
@@ -37,7 +40,22 @@ final class ReservationPushMessages
             default  => 'Mobile Money',
         };
 
-        return $this->team($r, 'proof_received', 'Preuve de paiement à vérifier', sprintf('%s · %s · %s', $r->getRef(), $operator, self::fcfa($r->getTotal())), PushMessage::URGENCY_HIGH);
+        return $this->team($r, 'proof_received', 'Preuve de paiement à vérifier', sprintf('%s · %s · %s', $r->getRef(), $operator, $this->expectedAmount($r)), PushMessage::URGENCY_HIGH);
+    }
+
+    /** Montant de la preuve en attente : total, « acompte 8 900 FCFA sur 44 500 FCFA » ou « reste 35 600 FCFA ». */
+    private function expectedAmount(Reservation $r): string
+    {
+        $proof = $r->latestProof();
+        if ($proof === null || $proof->getStatus() !== ReservationProof::STATUS_PENDING) {
+            return self::fcfa($r->getTotal());
+        }
+
+        return match ($proof->getKind()) {
+            ReservationProof::KIND_DEPOSIT => sprintf('acompte %s sur %s', self::fcfa($proof->getAmount()), self::fcfa($r->getTotal())),
+            ReservationProof::KIND_BALANCE => sprintf('reste %s', self::fcfa($proof->getAmount())),
+            default                        => self::fcfa($r->getTotal()),
+        };
     }
 
     public function cancelledByClientAfterPayment(Reservation $r): PushMessage
@@ -62,7 +80,7 @@ final class ReservationPushMessages
     /** Preuve reçue, version du vendeur : seul le super admin la vérifie. */
     public function proofReceivedForSeller(Reservation $r): PushMessage
     {
-        return $this->team($r, 'reservation_update', 'Preuve de paiement reçue', sprintf('%s · %s · %s · vérification par le gérant.', $r->getRef(), $this->customer($r), self::fcfa($r->getTotal())));
+        return $this->team($r, 'reservation_update', 'Preuve de paiement reçue', sprintf('%s · %s · %s · vérification par le gérant.', $r->getRef(), $this->customer($r), $this->expectedAmount($r)));
     }
 
     /** Annulée par le client sans paiement à vérifier : articles remis en vente. */
@@ -71,9 +89,22 @@ final class ReservationPushMessages
         return $this->team($r, 'reservation_cancelled', 'Réservation annulée par le client', sprintf('%s · %s · rien à rembourser : articles remis en vente.', $r->getRef(), $this->customer($r)));
     }
 
+    /** Annulée par le client après l'acompte : acompte rendu en MALOWS ; reste payé éventuel à rembourser. */
+    public function cancelledByClientDepositKept(Reservation $r): PushMessage
+    {
+        $refund = $r->refundAmount();
+        $body = sprintf('%s · %s · acompte de %s rendu en %s MALOWS', $r->getRef(), $this->customer($r), self::fcfa($r->convertedDeposit()), self::number((int) $r->getDepositCredit()))
+            . ($refund > 0 ? sprintf(' : reste payé (%s) à rembourser.', self::fcfa($refund)) : ' : rien à rembourser, articles remis en vente.');
+
+        return $this->team($r, 'reservation_cancelled', 'Réservation annulée par le client', $body, $refund > 0 ? PushMessage::URGENCY_HIGH : PushMessage::URGENCY_NORMAL);
+    }
+
     /** Rappel envoyé au client : l'équipe peut le relancer. */
     public function teamExpiringSoon(Reservation $r, \DateTimeImmutable $now): PushMessage
     {
+        if ($r->getStatus() === Reservation::STATUS_DEPOSIT_PAID) {
+            return $this->team($r, 'reservation_update', 'Reste toujours attendu', sprintf('%s · %s · reste %s · échéance %s. Relancez le client si besoin.', $r->getRef(), $this->customer($r), self::fcfa($r->balanceDue()), $this->dayAndTime($r->getExpiresAt(), $now, 'à ')));
+        }
         $title = $r->getStatus() === Reservation::STATUS_PAYMENT_REJECTED ? 'Nouvelle preuve toujours attendue' : 'Paiement toujours attendu';
 
         return $this->team($r, 'reservation_update', $title, sprintf('%s · %s · %s · expire %s. Relancez le client si besoin.', $r->getRef(), $this->customer($r), self::fcfa($r->getTotal()), $this->dayAndTime($r->getExpiresAt(), $now, 'à ')));
@@ -81,7 +112,17 @@ final class ReservationPushMessages
 
     public function teamExpired(Reservation $r): PushMessage
     {
+        if ($r->getDepositCredit() !== null) {
+            return $this->team($r, 'reservation_update', 'Réservation expirée', sprintf('%s · %s · reste non payé à temps : acompte de %s rendu en %s MALOWS, articles remis en vente.', $r->getRef(), $this->customer($r), self::fcfa($r->convertedDeposit()), self::number($r->getDepositCredit())));
+        }
+
         return $this->team($r, 'reservation_update', 'Réservation expirée', sprintf('%s · %s · délai de paiement dépassé : articles remis en vente.', $r->getRef(), $this->customer($r)));
+    }
+
+    /** Acompte validé : pas encore de colis à préparer, le reste est attendu. */
+    public function teamDepositValidated(Reservation $r, ?Admin $by, \DateTimeImmutable $now): PushMessage
+    {
+        return $this->team($r, 'reservation_update', 'Acompte validé ✓', sprintf('%s · %s · acompte %s sur %s · reste dû %s%s.', $r->getRef(), $this->customer($r), self::fcfa($r->getAmountPaid()), self::fcfa($r->getTotal()), $this->dayAndTime($r->getExpiresAt(), $now, 'à '), self::by($by)));
     }
 
     public function teamPaymentValidated(Reservation $r, ?Admin $by): PushMessage
@@ -122,6 +163,9 @@ final class ReservationPushMessages
     {
         $reason = self::withoutFinalDots((string) $reason);
         $body = sprintf('%s · %s · %s%s.', $r->getRef(), $this->customer($r), $reason !== '' ? $reason : 'articles remis en vente', self::by($by));
+        if ($r->getDepositCredit() !== null) {
+            $body .= sprintf(' Acompte rendu au client en %s MALOWS.', self::number($r->getDepositCredit()));
+        }
         if ($r->isRefundDue()) {
             $body .= ' Remboursement à prévoir.';
         }
@@ -131,7 +175,9 @@ final class ReservationPushMessages
 
     public function refundSettled(Reservation $r, ?Admin $by): PushMessage
     {
-        return $this->team($r, 'reservation_update', 'Remboursement effectué', sprintf('%s · %s · %s · remboursement clos%s.', $r->getRef(), $this->customer($r), self::fcfa($r->getTotal()), self::by($by)));
+        $amount = $r->paidSoFar() > 0 ? $r->paidSoFar() : $r->getTotal();
+
+        return $this->team($r, 'reservation_update', 'Remboursement effectué', sprintf('%s · %s · %s · remboursement clos%s.', $r->getRef(), $this->customer($r), self::fcfa($amount), self::by($by)));
     }
 
     // --- Livreurs (01/12/2026) ---
@@ -183,9 +229,44 @@ final class ReservationPushMessages
         return $this->client($r, 'payment_validated', 'Paiement validé ✓', sprintf('%s est confirmée. Nous préparons votre colis.', $r->getRef()));
     }
 
+    /** Acompte validé : le reste à payer et sa date limite. */
+    public function depositValidated(Reservation $r, \DateTimeImmutable $now): PushMessage
+    {
+        return $this->client($r, 'payment_validated', 'Acompte validé ✓', sprintf('%s : acompte de %s reçu. Payez le reste (%s) avant %s.', $r->getRef(), self::fcfa($r->getAmountPaid()), self::fcfa($r->balanceDue()), $this->dayAndTime($r->getExpiresAt(), $now, 'à ')));
+    }
+
+    /** Rappel du reste (2 jours avant la date limite). */
+    public function balanceDueSoon(Reservation $r, \DateTimeImmutable $now): PushMessage
+    {
+        return $this->client(
+            $r,
+            'expiring_soon',
+            'Reste à payer',
+            sprintf('%s : payez le reste (%s) avant %s, sinon votre acompte sera rendu en MALOWS et les articles remis en vente.', $r->getRef(), self::fcfa($r->balanceDue()), $this->dayAndTime($r->getExpiresAt(), $now, 'à ')),
+            PushMessage::URGENCY_HIGH,
+            $this->untilDeadline($r, $now),
+        );
+    }
+
+    /** Reste non payé à temps : acompte rendu en MALOWS. */
+    public function depositKept(Reservation $r): PushMessage
+    {
+        return $this->client($r, 'reservation_cancelled', 'Réservation expirée', sprintf('%s : le reste n’a pas été payé à temps. Votre acompte est rendu en %s MALOWS, à utiliser sur vos prochains achats.', $r->getRef(), self::number((int) $r->getDepositCredit())), PushMessage::URGENCY_HIGH);
+    }
+
     public function paymentRejected(Reservation $r, \DateTimeImmutable $now): PushMessage
     {
         $reason = self::withoutFinalDots((string) $r->getRejectionReason());
+        if ($r->hasDeposit()) {
+            return $this->client(
+                $r,
+                'payment_rejected',
+                'Paiement du reste non validé',
+                sprintf('%s : %s. Renvoyez la preuve du reste avant %s.', $r->getRef(), $reason, $this->dayAndTime($r->getExpiresAt(), $now)),
+                PushMessage::URGENCY_HIGH,
+                $this->untilDeadline($r, $now),
+            );
+        }
 
         return $this->client(
             $r,
@@ -231,6 +312,9 @@ final class ReservationPushMessages
     public function expiringSoon(Reservation $r, \DateTimeImmutable $now): PushMessage
     {
         $when = $this->dayAndTime($r->getExpiresAt(), $now, 'à ');
+        if ($r->getStatus() === Reservation::STATUS_DEPOSIT_PAID) {
+            return $this->client($r, 'expiring_soon', 'Reste à payer bientôt', sprintf('%s : payez le reste (%s) avant %s, sinon votre acompte sera rendu en MALOWS.', $r->getRef(), self::fcfa($r->balanceDue()), $when), PushMessage::URGENCY_HIGH, $this->untilDeadline($r, $now));
+        }
         $body = $r->getStatus() === Reservation::STATUS_PAYMENT_REJECTED
             ? sprintf('%s expire %s. Renvoyez votre preuve de paiement.', $r->getRef(), $when)
             : sprintf('%s expire %s. Payez pour garder vos articles.', $r->getRef(), $when);
@@ -244,8 +328,11 @@ final class ReservationPushMessages
         $body = $reason !== ''
             ? sprintf('%s a été annulée par la boutique : %s.', $r->getRef(), $reason)
             : sprintf('%s a été annulée par la boutique.', $r->getRef());
+        if ($r->getDepositCredit() !== null) {
+            $body .= sprintf(' Votre acompte est rendu en %s MALOWS.', self::number($r->getDepositCredit()));
+        }
         if ($r->isRefundDue()) {
-            $body .= $r->getPaidAt() !== null
+            $body .= $r->refundAmount() > 0
                 ? ' La boutique vous contacte pour le remboursement.'
                 : ' Si vous avez payé, la boutique vous contacte pour le remboursement.';
         }
@@ -307,5 +394,10 @@ final class ReservationPushMessages
     private static function fcfa(int $amount): string
     {
         return number_format($amount, 0, ',', self::NNBSP) . self::NNBSP . 'FCFA';
+    }
+
+    private static function number(int $value): string
+    {
+        return number_format($value, 0, ',', self::NNBSP);
     }
 }

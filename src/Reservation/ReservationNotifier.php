@@ -24,7 +24,7 @@ use Psr\Log\LoggerInterface;
  *  - livreurs (01/12/2026) : colis prêt pour une livraison à domicile de leur ville (« Nouvelle livraison »), et de
  *    nouveau quand un livreur rend une livraison ; l'équipe sait quand un livreur prend ou rend une livraison ;
  *  - client : paiement validé ou rejeté, colis prêt (avec sa photo), en route, livré ou retiré, bientôt expirée,
- *    annulée par la boutique.
+ *    annulée par la boutique ; acomptes (02/12/2026) : acompte validé, rappel du reste, acompte rendu en MALOWS.
  * Appelé après l'enregistrement : une panne ici n'annule jamais l'action.
  */
 class ReservationNotifier
@@ -59,8 +59,18 @@ class ReservationNotifier
 
     public function expired(Reservation $r): void
     {
-        $this->log('Réservation expirée, articles remis en vente', $r);
+        $this->log('Réservation expirée, articles remis en vente', $r, ['depositCredit' => $r->getDepositCredit()]);
+        if ($r->getDepositCredit() !== null) {
+            $this->toClient($r, fn () => $this->messages->depositKept($r));
+        }
         $this->toTeam($r, fn () => $this->messages->teamExpired($r));
+    }
+
+    /** Rappel du reste à payer, 2 jours avant la date limite (client seulement). */
+    public function balanceDueSoon(Reservation $r): void
+    {
+        $this->log('Reste à payer bientôt (rappel au client)', $r, ['expiresAt' => $r->getExpiresAt()->format(\DATE_ATOM), 'balance' => $r->balanceDue()]);
+        $this->toClient($r, fn () => $this->messages->balanceDueSoon($r, $this->now()));
     }
 
     public function cancelledByClient(Reservation $r): void
@@ -69,6 +79,7 @@ class ReservationNotifier
         // Rien à rembourser : articles remis en vente. Sinon (paiement validé, ou preuve envoyée et jamais examinée) :
         // la boutique doit vérifier et rembourser.
         $this->toTeam($r, fn () => match (true) {
+            $r->getDepositCredit() !== null => $this->messages->cancelledByClientDepositKept($r),
             !$r->isRefundDue()       => $this->messages->cancelledByClientUnpaid($r),
             $r->getPaidAt() !== null => $this->messages->cancelledByClientAfterPayment($r),
             default                  => $this->messages->cancelledByClientWithProof($r),
@@ -87,6 +98,13 @@ class ReservationNotifier
     /** `$by` : membre de l'équipe qui a validé (il n'est pas notifié de sa propre action). */
     public function paymentValidated(Reservation $r, ?Admin $by = null): void
     {
+        if ($r->getStatus() === Reservation::STATUS_DEPOSIT_PAID) {
+            $this->log('Acompte validé par la boutique', $r, ['amountPaid' => $r->getAmountPaid(), 'total' => $r->getTotal()]);
+            $this->toClient($r, fn () => $this->messages->depositValidated($r, $this->now()));
+            $this->toTeam($r, fn () => $this->messages->teamDepositValidated($r, $by, $this->now()), $by);
+
+            return;
+        }
         $this->log('Paiement validé par la boutique', $r, ['total' => $r->getTotal()]);
         $this->toClient($r, fn () => $this->messages->paymentValidated($r));
         $this->toTeam($r, fn () => $this->messages->teamPaymentValidated($r, $by), $by);

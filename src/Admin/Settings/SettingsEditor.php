@@ -13,6 +13,7 @@ use App\Entity\Admin;
 use App\Entity\AppSetting;
 use App\Repository\AppSettingRepository;
 use App\Settings\PublicSettingsProvider;
+use App\Reservation\DepositRules;
 use App\Wallet\MalowRules;
 use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
@@ -125,6 +126,15 @@ final class SettingsEditor
         }
         if (\array_key_exists('coins', $body)) {
             $this->coins($next, $body['coins']);
+        }
+        if (\array_key_exists('deposit', $body)) {
+            $this->deposit($next, $body['deposit']);
+        }
+        // Le reste après l'acompte se paie après le premier paiement : délai du reste plus long que celui de l'acompte
+        $holdHours = (int) ($next['reservationHoldHours'] ?? 24);
+        $balanceDays = DepositRules::fromSettings($next['deposit'] ?? null)->balanceDays;
+        if ($this->errors === [] && $balanceDays * 24 <= $holdHours) {
+            $this->errors['deposit.balanceDays'] = sprintf('Le délai du reste (%d jour(s)) doit dépasser le délai de paiement de l’acompte (%d h).', $balanceDays, $holdHours);
         }
 
         if ($this->errors !== []) {
@@ -526,6 +536,38 @@ final class SettingsEditor
             }
         }
         $next['coins'] = $rules;
+    }
+
+    /**
+     * Acomptes (App\Reservation\DepositRules) : parts proposées au premier paiement (pourcentages de 20 à 100, 100 compris,
+     * sans doublon) et délai du reste en jours. Seules les clés envoyées changent.
+     *
+     * @param array<string, mixed> $next
+     */
+    private function deposit(array &$next, mixed $deposit): void
+    {
+        if (!\is_array($deposit)) {
+            $this->errors['deposit'] = 'Réglages des acomptes invalides.';
+
+            return;
+        }
+        $rules = DepositRules::fromSettings($next['deposit'] ?? null)->toArray();
+        if (\array_key_exists('choices', $deposit)) {
+            $choices = DepositRules::validChoices($deposit['choices']);
+            if ($choices === null) {
+                $this->errors['deposit.choices'] = sprintf('Parts proposées invalides : %d au plus, de %d à 100 %%, sans doublon, et 100 %% toujours proposé.', DepositRules::MAX_CHOICES, DepositRules::MIN_PERCENT);
+            } else {
+                $rules['choices'] = $choices;
+            }
+        }
+        if (\array_key_exists('balanceDays', $deposit)) {
+            [$min, $max] = DepositRules::BALANCE_DAYS_LIMITS;
+            $days = $this->integer($deposit['balanceDays'], 'deposit.balanceDays', $min, $max, sprintf('Le délai du reste doit être compris entre %d et %d jours.', $min, $max));
+            if ($days !== null) {
+                $rules['balanceDays'] = $days;
+            }
+        }
+        $next['deposit'] = ['choices' => $rules['choices'], 'balanceDays' => $rules['balanceDays']];
     }
 
     /** Nombre entier (les décimales sont arrondies) dans l'intervalle ; null si refusé. */

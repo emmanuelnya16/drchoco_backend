@@ -25,13 +25,14 @@ final class AdminReservationList
         'to_prepare'  => ['key' => 'toPrepare', 'statuses' => [Reservation::STATUS_CONFIRMED, Reservation::STATUS_PREPARING]],
         'ready'       => ['key' => 'ready', 'statuses' => [Reservation::STATUS_READY_FOR_PICKUP, Reservation::STATUS_HANDED_TO_AGENCY]],
         'in_delivery' => ['key' => 'inDelivery', 'statuses' => [Reservation::STATUS_IN_DELIVERY]],
-        'attention'   => ['key' => 'attention', 'statuses' => Reservation::AWAITING_PAYMENT],
+        // Paiement attendu du client : premier paiement, ou reste après l'acompte
+        'attention'   => ['key' => 'attention', 'statuses' => Reservation::PAYMENT_DUE],
         'done'        => ['key' => 'done', 'statuses' => Reservation::FINAL_STATUSES],
     ];
 
     private const STATUSES = [
         Reservation::STATUS_RESERVED, Reservation::STATUS_PENDING_VALIDATION, Reservation::STATUS_PAYMENT_REJECTED,
-        Reservation::STATUS_CONFIRMED, Reservation::STATUS_PREPARING, Reservation::STATUS_HANDED_TO_AGENCY,
+        Reservation::STATUS_DEPOSIT_PAID, Reservation::STATUS_CONFIRMED, Reservation::STATUS_PREPARING, Reservation::STATUS_HANDED_TO_AGENCY,
         Reservation::STATUS_READY_FOR_PICKUP, Reservation::STATUS_IN_DELIVERY, Reservation::STATUS_DELIVERED,
         Reservation::STATUS_PICKED_UP, Reservation::STATUS_EXPIRED, Reservation::STATUS_CANCELLED,
     ];

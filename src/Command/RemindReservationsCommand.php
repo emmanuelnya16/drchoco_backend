@@ -17,12 +17,16 @@ use Symfony\Component\Lock\LockFactory;
 /**
  * Tâche planifiée (cPanel, toutes les 15 minutes) : rappel aux clients dont la réservation expire dans moins
  * de 2 h sans paiement, une seule fois par réservation (notification push « bientôt expirée », envoyée aussitôt).
+ * Acomptes (02/12/2026) : même rappel 2 h avant la date limite du reste, et un rappel du reste 2 jours avant.
  *
  *     php bin/console app:reservations:remind
  */
-#[AsCommand(name: 'app:reservations:remind', description: 'Rappelle les réservations non payées qui expirent dans moins de 2 h.')]
+#[AsCommand(name: 'app:reservations:remind', description: 'Rappelle les réservations non payées qui expirent dans moins de 2 h, et les restes dus dans moins de 2 jours.')]
 final class RemindReservationsCommand extends Command
 {
+    /** Rappel du reste après l'acompte : 2 jours avant la date limite. */
+    public const BALANCE_REMINDER_HOURS = 48;
+
     public function __construct(
         private readonly ReservationRepository $reservations,
         private readonly ReservationLifecycle $lifecycle,
@@ -46,18 +50,28 @@ final class RemindReservationsCommand extends Command
         try {
             $now = $this->lifecycle->now();
             $due = $this->reservations->dueForReminder($now, $now->modify('+2 hours'));
+            // Reste après l'acompte : rappel 2 jours avant (au-delà des 2 dernières heures, qui ont le rappel ci-dessus)
+            $balances = $this->reservations->dueForBalanceReminder($now->modify('+2 hours'), $now->modify(sprintf('+%d hours', self::BALANCE_REMINDER_HOURS)));
+            // Enregistrés AVANT la mise en file : un passage interrompu ne rappelle jamais deux fois
             foreach ($due as $reservation) {
                 $reservation->setExpiringNotifiedAt($now);
+            }
+            foreach ($balances as $reservation) {
+                $reservation->setBalanceRemindedAt($now);
             }
             $this->em->flush();
             foreach ($due as $reservation) {
                 $this->notifier->expiringSoon($reservation);
             }
+            foreach ($balances as $reservation) {
+                $this->notifier->balanceDueSoon($reservation);
+            }
         } finally {
             $lock->release();
         }
-        $sent = $due !== [] ? $this->push->sendDue(200, 40.0)['sent'] : 0;
-        $io->success(sprintf('%d rappel(s), %d notification(s) envoyée(s).', \count($due), $sent));
+        $count = \count($due) + \count($balances);
+        $sent = $count > 0 ? $this->push->sendDue(200, 40.0)['sent'] : 0;
+        $io->success(sprintf('%d rappel(s), %d notification(s) envoyée(s).', $count, $sent));
 
         return Command::SUCCESS;
     }

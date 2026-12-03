@@ -71,6 +71,17 @@ final class AdminReservationNormalizer
         $row['hasProof'] = $proof !== null;
         $row['hasPackagePhotos'] = $r->getPackageReadyAt() !== null;
         $row['refundDue'] = $r->isRefundDue();
+        if ($row['refundDue'] && $r->refundAmount() > 0) {
+            $row['refundAmount'] = $r->refundAmount(); // montant validé à rendre
+        }
+        if ($row['refundDue'] && $r->pendingProofAmount() > 0) {
+            $row['refundToCheck'] = $r->pendingProofAmount(); // capture jamais examinée : à vérifier avant de rembourser
+        }
+        // Acompte validé, reste attendu : montants dans la liste (02/12/2026)
+        if ($r->hasDeposit() && !$r->isFinal()) {
+            $row['amountPaid'] = $r->getAmountPaid();
+            $row['balanceDue'] = $r->balanceDue();
+        }
         // Le client a confirmé la réception (« J'ai bien reçu mon colis ») : repère dans la liste
         if ($r->getCustomerReceivedAt() !== null) {
             $row['customerReceivedAt'] = ApiDate::format($r->getCustomerReceivedAt());
@@ -90,6 +101,12 @@ final class AdminReservationNormalizer
         $data = $this->client->detail($r, $now);
         unset($data['canConfirmReceipt']); // bouton du client seulement
         $data['refundDue'] = $r->isRefundDue();
+        if ($data['refundDue']) {
+            $data['refundAmount'] = $r->refundAmount(); // montant validé à rendre (0 : seule une preuve attendait)
+            if ($r->pendingProofAmount() > 0) {
+                $data['refundToCheck'] = $r->pendingProofAmount(); // capture jamais examinée : à vérifier sur le compte marchand
+            }
+        }
         $currentPrices = $superAdmin ? $this->products->prices(array_map(fn (ReservationItem $i) => $i->getProductId(), array_values($r->getItems()->toArray()))) : [];
 
         $items = array_values($r->getItems()->toArray());
@@ -119,6 +136,9 @@ final class AdminReservationNormalizer
             $data['proof'] = $superAdmin
                 ? $data['proof'] + ['status' => $proof->getStatus()]
                 : ['operator' => $proof->getOperator(), 'status' => $proof->getStatus(), 'uploadedAt' => ApiDate::format($proof->getUploadedAt())];
+            if (!$superAdmin && $proof->getKind() !== ReservationProof::KIND_FULL) {
+                $data['proof']['kind'] = $proof->getKind(); // acompte ou reste : utile au vendeur, sans montant ni capture
+            }
         }
         if ($r->getPaidAt() !== null) {
             $data['paidAt'] = ApiDate::format($r->getPaidAt());

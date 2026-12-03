@@ -42,7 +42,8 @@ class ReservationRepository extends ServiceEntityRepository
     }
 
     /**
-     * Identifiants des réservations arrivées à échéance sans paiement (toutes, ou celles d'un client).
+     * Identifiants des réservations arrivées à échéance sans paiement, premier paiement ou reste après l'acompte (toutes,
+     * ou celles d'un client).
      *
      * @return list<int>
      */
@@ -52,7 +53,7 @@ class ReservationRepository extends ServiceEntityRepository
             ->select('r.id')
             ->where('r.status IN (:statuses)')
             ->andWhere('r.expiresAt <= :now')
-            ->setParameter('statuses', Reservation::AWAITING_PAYMENT)
+            ->setParameter('statuses', Reservation::PAYMENT_DUE)
             ->setParameter('now', $now)
             ->orderBy('r.expiresAt', 'ASC')
             ->setMaxResults($limit);
@@ -64,7 +65,8 @@ class ReservationRepository extends ServiceEntityRepository
     }
 
     /**
-     * Réservations à rappeler : paiement attendu, échéance dans moins de `$within`, pas encore rappelées.
+     * Réservations à rappeler : paiement attendu (premier paiement ou reste), échéance dans moins de `$within`, pas
+     * encore rappelées.
      *
      * @return list<Reservation>
      */
@@ -75,8 +77,29 @@ class ReservationRepository extends ServiceEntityRepository
             ->andWhere('r.expiresAt > :now')
             ->andWhere('r.expiresAt <= :within')
             ->andWhere('r.expiringNotifiedAt IS NULL')
-            ->setParameter('statuses', Reservation::AWAITING_PAYMENT)
+            ->setParameter('statuses', Reservation::PAYMENT_DUE)
             ->setParameter('now', $now)
+            ->setParameter('within', $within)
+            ->orderBy('r.expiresAt', 'ASC')
+            ->setMaxResults($limit)
+            ->getQuery()
+            ->getResult();
+    }
+
+    /**
+     * Restes à rappeler (acompte validé) : date limite entre `$after` et `$within`, rappel du reste pas encore envoyé.
+     *
+     * @return list<Reservation>
+     */
+    public function dueForBalanceReminder(\DateTimeImmutable $after, \DateTimeImmutable $within, int $limit = 500): array
+    {
+        return $this->createQueryBuilder('r')
+            ->where('r.status = :status')
+            ->andWhere('r.expiresAt > :after')
+            ->andWhere('r.expiresAt <= :within')
+            ->andWhere('r.balanceRemindedAt IS NULL')
+            ->setParameter('status', Reservation::STATUS_DEPOSIT_PAID)
+            ->setParameter('after', $after)
             ->setParameter('within', $within)
             ->orderBy('r.expiresAt', 'ASC')
             ->setMaxResults($limit)
@@ -200,7 +223,7 @@ class ReservationRepository extends ServiceEntityRepository
         return $counts;
     }
 
-    /** Paiement attendu, échéance entre maintenant et `$within` (tableau de bord : « expirent bientôt »). */
+    /** Paiement attendu (premier paiement ou reste), échéance entre maintenant et `$within` (« expirent bientôt »). */
     public function adminExpiringCount(Admin $admin, \DateTimeImmutable $now, \DateTimeImmutable $within): int
     {
         $qb = $this->createQueryBuilder('r')
@@ -208,7 +231,7 @@ class ReservationRepository extends ServiceEntityRepository
             ->where('r.status IN (:statuses)')
             ->andWhere('r.expiresAt > :now')
             ->andWhere('r.expiresAt <= :within')
-            ->setParameter('statuses', Reservation::AWAITING_PAYMENT)
+            ->setParameter('statuses', Reservation::PAYMENT_DUE)
             ->setParameter('now', $now)
             ->setParameter('within', $within);
         ReservationScope::restrict($qb, 'r', $admin);

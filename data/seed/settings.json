@@ -62,7 +62,7 @@
     "name": "Boutique DR Choco L’Incompris",
     "address": "Mokolo, Dubai Market, Yaoundé",
     "city": "Yaoundé",
-    "openingHours": "Lun – Sam · 9 h 30 à 19 h 30",
+    "openingHours": "Lun, mar, jeu, ven, sam : 7 h – 17 h 30 · Mer : 11 h 30 – 17 h 30 · Dim : 7 h 30 – 16 h",
     "mapsUrl": "https://maps.app.goo.gl/mKhKGcxoJWWwdgmz6"
   },
   "pickupAddress": {
@@ -70,14 +70,14 @@
     "city": "Yaoundé",
     "quarter": "Mokolo",
     "landmark": "Dubai Market",
-    "openingHours": "Lun – Sam · 9 h 30 à 19 h 30"
+    "openingHours": "Lun, mar, jeu, ven, sam : 7 h – 17 h 30 · Mer : 11 h 30 – 17 h 30 · Dim : 7 h 30 – 16 h"
   },
   "shops": [
     {
       "city": "Yaoundé",
       "name": "Boutique DR Choco L’Incompris — Yaoundé",
       "address": "Mokolo, Dubai Market, Yaoundé",
-      "openingHours": "Lun – Sam · 9 h 30 à 19 h 30",
+      "openingHours": "Lun, mar, jeu, ven, sam : 7 h – 17 h 30 · Mer : 11 h 30 – 17 h 30 · Dim : 7 h 30 – 16 h",
       "mapsUrl": "https://maps.app.goo.gl/mKhKGcxoJWWwdgmz6",
       "homeDeliveryFee": 1500
     },
@@ -85,7 +85,7 @@
       "city": "Douala",
       "name": "Boutique DR Choco L’Incompris — Douala",
       "address": "Douala — Boutique DR Choco (adresse exacte à confirmer)",
-      "openingHours": "Lun – Sam · 9 h 30 à 19 h 30",
+      "openingHours": "Lun, mar, jeu, ven, sam : 7 h – 17 h 30 · Mer : 11 h 30 – 17 h 30 · Dim : 7 h 30 – 16 h",
       "mapsUrl": "https://maps.google.com/?q=Douala+Cameroun",
       "homeDeliveryFee": 1500
     }

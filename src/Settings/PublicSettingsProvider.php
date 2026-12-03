@@ -5,6 +5,7 @@ namespace App\Settings;
 use App\Catalog\ShopCity;
 use App\Entity\AppSetting;
 use App\Repository\AppSettingRepository;
+use App\Reservation\DepositRules;
 use App\Wallet\MalowRules;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 
@@ -36,6 +37,12 @@ final class PublicSettingsProvider
     public function malowRules(): MalowRules
     {
         return MalowRules::fromSettings($this->settings->find(AppSetting::PUBLIC)?->getValue()['coins'] ?? null);
+    }
+
+    /** Acomptes (02/12/2026) : parts proposées au premier paiement et délai du reste, réglables dans l'administration. */
+    public function depositRules(): DepositRules
+    {
+        return DepositRules::fromSettings($this->settings->find(AppSetting::PUBLIC)?->getValue()['deposit'] ?? null);
     }
 
     /** @return array<string, mixed> valeurs de départ (fichier de données) */
@@ -156,6 +163,8 @@ final class PublicSettingsProvider
             'shops' => $this->shops($s, $shop),
             // Portefeuille de MALOWS (App\Wallet\MalowRules) : valeur, bonus et règles de gain
             'coins' => MalowRules::fromSettings($s['coins'] ?? null)->toArray(),
+            // Acomptes (App\Reservation\DepositRules) : parts proposées au premier paiement, délai du reste en jours
+            'deposit' => DepositRules::fromSettings($s['deposit'] ?? null)->toArray(),
             // Ancien format (M1/M2), plus lu par l'app mais encore décrit par son type.
             'operators' => array_map(fn (array $op) => array_filter([
                 'code'          => $op['id'],

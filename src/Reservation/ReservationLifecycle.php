@@ -19,6 +19,7 @@ use Psr\Log\LoggerInterface;
  * Chaque changement se fait sous verrou de la ligne, relue en base : la tâche planifiée, le client et la
  * boutique ne peuvent pas agir deux fois sur la même réservation. Le stock est remis en vente au passage
  * à « expirée » ou « annulée », donc une seule fois ; les pièces du portefeuille utilisées sont rendues au même moment.
+ * Acompte validé puis reste non payé à temps, ou annulation par le client : l'acompte est rendu en MALOWS (02/12/2026).
  */
 final class ReservationLifecycle
 {
@@ -67,8 +68,7 @@ final class ReservationLifecycle
             if (!$r->isOverdue($now)) {
                 return false;
             }
-            $this->releaseStock($r);
-            $r->record(Reservation::STATUS_EXPIRED, Reservation::ACTOR_SYSTEM, 'Délai de paiement dépassé : articles remis en vente.', $now);
+            $this->expireLocked($r, $now);
 
             return true;
         });
@@ -79,21 +79,77 @@ final class ReservationLifecycle
         return $expired;
     }
 
-    /** POST /reservations/{ref}/cancel (client). */
-    public function cancelByClient(Reservation $reservation, ?string $reason): void
+    /**
+     * Échéance dépassée (réservation déjà relue sous verrou par l'appelant) : articles remis en vente, MALOWS utilisés
+     * rendus et, après un acompte validé, acompte rendu en MALOWS (jamais remboursé). Le SEUL chemin vers « expirée » :
+     * tâche planifiée, lecture du client ou de l'équipe, envoi d'une preuve, annulation.
+     */
+    public function expireLocked(Reservation $r, \DateTimeImmutable $now): void
     {
-        $this->locked($reservation, function (Reservation $r, \DateTimeImmutable $now) use ($reason): void {
-            if ($r->isOverdue($now)) {
+        $this->releaseStock($r);
+        $deposit = $r->forfeitableDeposit();
+        $credit = $this->wallet->convertDeposit($r, $now);
+        $note = $r->getDepositCredit() !== null
+            ? sprintf('Reste non payé à temps : acompte de %s rendu en %s MALOWS, articles remis en vente.', Fcfa::format($deposit), Fcfa::number($credit))
+            : 'Délai de paiement dépassé : articles remis en vente.';
+        $r->record(Reservation::STATUS_EXPIRED, Reservation::ACTOR_SYSTEM, $note, $now);
+    }
+
+    /** Message d'une réservation expirée (refus d'une action) : acompte rendu en MALOWS ou délai dépassé. */
+    public static function expiredMessage(Reservation $r): string
+    {
+        return $r->getDepositCredit() !== null
+            ? sprintf('Le reste n’a pas été payé à temps : votre acompte a été rendu en %s MALOWS et les articles ont été remis en vente.', Fcfa::number($r->getDepositCredit()))
+            : 'Le délai de paiement de cette réservation est dépassé : les articles ont été remis en vente.';
+    }
+
+    /**
+     * POST /reservations/{ref}/cancel (client). Après l'acompte (même une fois le reste payé) : acompte rendu en MALOWS,
+     * jamais remboursé (seul le reste payé l'est), et seulement si le client l'a accepté (`$acceptDepositLoss`) ; sinon
+     * 409 DEPOSIT_WOULD_BE_LOST.
+     */
+    public function cancelByClient(Reservation $reservation, ?string $reason, bool $acceptDepositLoss = false): void
+    {
+        $expiredNow = false;
+        try {
+            $this->locked($reservation, function (Reservation $r, \DateTimeImmutable $now) use ($reason, $acceptDepositLoss, &$expiredNow): void {
+                if ($r->isOverdue($now)) {
+                    $this->expireLocked($r, $now);
+                    $this->em->flush();
+                    $expiredNow = true;
+                }
+                if (!$r->isCancellableByClient()) {
+                    $message = match ($r->getStatus()) {
+                        Reservation::STATUS_PENDING_VALIDATION => 'Le paiement du reste est en cours de vérification : attendez la réponse de la boutique avant d’annuler.',
+                        Reservation::STATUS_EXPIRED            => self::expiredMessage($r),
+                        Reservation::STATUS_CANCELLED          => 'Cette réservation est déjà annulée.',
+                        default                                => 'Votre réservation est déjà en préparation et ne peut plus être annulée ici.',
+                    };
+                    throw new ApiException(422, 'CANCEL_NOT_ALLOWED', $message, ['status' => $r->getStatus()]);
+                }
+                $deposit = $r->forfeitableDeposit();
+                if ($deposit > 0 && !$acceptDepositLoss) {
+                    $coins = intdiv($deposit, CoinWallet::COIN_VALUE_FCFA);
+                    $refund = max(0, $r->paidSoFar() - $deposit);
+                    $message = sprintf('Votre acompte de %s ne sera pas remboursé : il sera rendu en %s MALOWS.', Fcfa::format($deposit), Fcfa::number($coins))
+                        . ($refund > 0 ? sprintf(' Le reste payé (%s) vous sera remboursé.', Fcfa::format($refund)) : '')
+                        . ' Confirmez l’annulation pour continuer.';
+                    throw new ApiException(409, 'DEPOSIT_WOULD_BE_LOST', $message, ['amountPaid' => $deposit, 'coins' => $coins, 'refund' => $refund]);
+                }
                 $this->releaseStock($r);
-                $r->record(Reservation::STATUS_EXPIRED, Reservation::ACTOR_SYSTEM, 'Délai de paiement dépassé : articles remis en vente.', $now);
-                $this->em->flush();
+                $credit = $this->wallet->convertDeposit($r, $now);
+                $note = $reason ?? 'Annulée par le client.';
+                if ($r->getDepositCredit() !== null) {
+                    $note .= sprintf(' Acompte de %s rendu en %s MALOWS.', Fcfa::format($deposit), Fcfa::number($credit));
+                }
+                $r->record(Reservation::STATUS_CANCELLED, Reservation::ACTOR_CLIENT, $note, $now);
+            }, commitOnError: true);
+        } catch (ApiException $e) {
+            if ($expiredNow) {
+                $this->notifier->expired($reservation); // échéance passée juste avant : acompte rendu en MALOWS
             }
-            if (!$r->isCancellableByClient()) {
-                throw new ApiException(422, 'CANCEL_NOT_ALLOWED', 'Votre réservation est déjà en préparation et ne peut plus être annulée ici.', ['status' => $r->getStatus()]);
-            }
-            $this->releaseStock($r);
-            $r->record(Reservation::STATUS_CANCELLED, Reservation::ACTOR_CLIENT, $reason ?? 'Annulée par le client.', $now);
-        }, commitOnError: true);
+            throw $e;
+        }
 
         $this->notifier->cancelledByClient($reservation);
     }

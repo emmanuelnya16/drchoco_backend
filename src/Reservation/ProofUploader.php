@@ -25,6 +25,10 @@ use Symfony\Component\RateLimiter\RateLimiterFactory;
  * Ordre des contrôles (le front réagit au code) : 404 → 410 RESERVATION_EXPIRED → 422 INVALID_STATUS → fichier
  * (400, 413, 415 ; jamais 422, que le front prend pour INVALID_STATUS) → 409 DUPLICATE_PROOF (même capture déjà
  * envoyée pour une autre réservation). La capture est gardée en privé, sans ses métadonnées.
+ *
+ * Acomptes (02/12/2026) : au premier paiement, champ `percent` (part choisie : 20, 50, 75 ou 100 ; absent = 100) et
+ * montant attendu = DepositRules::amountFor(total, percent). Après l'acompte validé (`deposit_paid`) : preuve du reste,
+ * montant attendu = reste à payer, `percent` ignoré.
  */
 final class ProofUploader
 {
@@ -60,23 +64,32 @@ final class ProofUploader
         }
 
         $stored = null;
+        $expiredNow = false;
         try {
-            $this->lifecycle->locked($reservation, function (Reservation $r, \DateTimeImmutable $now) use ($request, &$stored): void {
+            $this->lifecycle->locked($reservation, function (Reservation $r, \DateTimeImmutable $now) use ($request, &$stored, &$expiredNow): void {
                 if ($r->isOverdue($now)) {
-                    $this->lifecycle->releaseStock($r);
-                    $r->record(Reservation::STATUS_EXPIRED, Reservation::ACTOR_SYSTEM, 'Délai de paiement dépassé : articles remis en vente.', $now);
+                    $this->lifecycle->expireLocked($r, $now);
+                    $expiredNow = true;
                 }
                 if ($r->getStatus() === Reservation::STATUS_EXPIRED) {
-                    throw new ApiException(410, 'RESERVATION_EXPIRED', 'Le délai de paiement de cette réservation est dépassé : les articles ont été remis en vente.', ['status' => $r->getStatus()]);
+                    throw new ApiException(410, 'RESERVATION_EXPIRED', ReservationLifecycle::expiredMessage($r), ['status' => $r->getStatus()]);
                 }
-                if (!$r->isAwaitingPayment()) {
+                $balance = $r->getStatus() === Reservation::STATUS_DEPOSIT_PAID;
+                if (!$r->isAwaitingPayment() && !$balance) {
                     throw new ApiException(422, 'INVALID_STATUS', 'Cette réservation n’attend plus de preuve de paiement.', ['status' => $r->getStatus()]);
                 }
 
-                $input = $this->input($request);
+                $input = $this->input($request, !$balance);
                 $other = $this->reservations->refWithProof($input['sha256'], (int) $r->getId());
                 if ($other !== null) {
                     throw new ApiException(409, 'DUPLICATE_PROOF', 'Cette capture a déjà été envoyée pour une autre réservation. Envoyez la capture du paiement de celle-ci.');
+                }
+                if ($balance) {
+                    foreach ($r->getProofs() as $previous) {
+                        if ($previous->getStatus() === ReservationProof::STATUS_ACCEPTED && $previous->getSha256() === $input['sha256']) {
+                            throw new ApiException(409, 'DUPLICATE_PROOF', 'Cette capture est celle de votre acompte, déjà validé. Envoyez la capture du paiement du reste.');
+                        }
+                    }
                 }
 
                 $stored = $this->storage->store('proofs/' . $r->getId(), $input['extension'], $input['bytes']);
@@ -85,23 +98,37 @@ final class ProofUploader
                         $previous->setStatus(ReservationProof::STATUS_SUPERSEDED);
                     }
                 }
-                $r->addProof(new ReservationProof(
+                $proof = new ReservationProof(
                     $r, $stored, $input['mime'], \strlen($input['bytes']), $input['width'], $input['height'],
                     $input['sha256'], $input['operator'], $input['payerPhone'], $input['transactionId'], $now,
-                ));
-
-                $resent = $r->getStatus() === Reservation::STATUS_PAYMENT_REJECTED;
-                $r->setPaymentOperator($input['operator'])->setRejection(null, null);
-                $r->record(
-                    Reservation::STATUS_PENDING_VALIDATION,
-                    Reservation::ACTOR_CLIENT,
-                    $resent ? 'Nouvelle preuve envoyée.' : self::OPERATOR_NOTES[$input['operator']],
-                    $now,
                 );
+                if ($balance) {
+                    $kind = ReservationProof::KIND_BALANCE;
+                    $amount = $r->balanceDue();
+                } else {
+                    $amount = DepositRules::amountFor($r->getTotal(), $input['percent']);
+                    $kind = $amount >= $r->getTotal() ? ReservationProof::KIND_FULL : ReservationProof::KIND_DEPOSIT;
+                    $r->setDepositPercent($kind === ReservationProof::KIND_FULL ? 100 : $input['percent']);
+                }
+                $proof->setPayment($kind, $amount);
+                $r->addProof($proof);
+
+                $resent = $r->getStatus() === Reservation::STATUS_PAYMENT_REJECTED || ($balance && $r->getRejectionReason() !== null);
+                $note = $resent ? 'Nouvelle preuve envoyée.' : self::OPERATOR_NOTES[$input['operator']];
+                if ($kind === ReservationProof::KIND_DEPOSIT) {
+                    $note = rtrim($note, '.') . sprintf(' : acompte de %s (%d %%).', Fcfa::format($amount), $input['percent']);
+                } elseif ($kind === ReservationProof::KIND_BALANCE) {
+                    $note = rtrim($note, '.') . sprintf(' : reste de %s.', Fcfa::format($amount));
+                }
+                $r->setPaymentOperator($input['operator'])->setRejection(null, null);
+                $r->record(Reservation::STATUS_PENDING_VALIDATION, Reservation::ACTOR_CLIENT, $note, $now);
             }, commitOnError: true);
         } catch (\Throwable $e) {
             if ($stored !== null) {
                 $this->storage->delete($stored); // enregistrement annulé : pas de fichier orphelin
+            }
+            if ($expiredNow) {
+                $this->notifier->expired($reservation); // échéance passée juste avant : client et équipe prévenus
             }
             throw $e;
         }
@@ -113,11 +140,11 @@ final class ProofUploader
     }
 
     /**
-     * Fichier et champs du formulaire, vérifiés.
+     * Fichier et champs du formulaire, vérifiés. `$firstPayment` : la part choisie (`percent`) est lue.
      *
-     * @return array{bytes: string, mime: string, extension: string, width: int, height: int, sha256: string, operator: string, payerPhone: ?string, transactionId: ?string}
+     * @return array{bytes: string, mime: string, extension: string, width: int, height: int, sha256: string, operator: string, payerPhone: ?string, transactionId: ?string, percent: int}
      */
-    private function input(Request $request): array
+    private function input(Request $request, bool $firstPayment): array
     {
         $maxMb = max(1, (int) ($this->settings->get()['payment']['proofMaxSizeMb'] ?? 10));
         $tooLarge = fn () => new ApiException(413, 'FILE_TOO_LARGE', sprintf('Image trop lourde : %d Mo au maximum.', $maxMb));
@@ -180,6 +207,17 @@ final class ProofUploader
             $errors['transactionId'] = 'La référence de transaction ne doit pas dépasser 64 caractères.';
         }
 
+        // Part payée maintenant (acompte) : un des pourcentages proposés ; absente (ancienne app) : tout le total
+        $percent = 100;
+        $percentRaw = trim((string) $request->request->get('percent', ''));
+        if ($firstPayment && $percentRaw !== '') {
+            $rules = $this->settings->depositRules();
+            $percent = ctype_digit($percentRaw) && \strlen($percentRaw) <= 3 ? (int) $percentRaw : -1;
+            if (!$rules->allows($percent)) {
+                $errors['percent'] = sprintf('Choisissez la part à payer maintenant : %s.', implode(', ', array_map(fn (int $p) => $p . "\u{00A0}%", $rules->choices)));
+            }
+        }
+
         if ($errors !== []) {
             throw $this->invalid($errors, (string) reset($errors));
         }
@@ -196,6 +234,7 @@ final class ProofUploader
             'operator'      => $operator,
             'payerPhone'    => $payerPhone,
             'transactionId' => $transactionId !== '' ? $transactionId : null,
+            'percent'       => $percent,
         ];
     }
 

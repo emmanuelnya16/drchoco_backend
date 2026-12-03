@@ -14,6 +14,8 @@ use App\Entity\ReservationProof;
 use App\Media\PrivateMediaStorage;
 use App\Repository\ReservationRepository;
 use App\Reservation\DeliveryOptions;
+use App\Reservation\DepositRules;
+use App\Reservation\Fcfa;
 use App\Reservation\ReservationLifecycle;
 use App\Reservation\ReservationNotifier;
 use App\Wallet\CoinWallet;
@@ -79,6 +81,11 @@ final class AdminReservationActions
      * Paiement validé : preuve en attente acceptée ; ou validation manuelle (paiement constaté sur le compte
      * marchand sans preuve exploitable) d'une réservation qui attend encore son paiement.
      *
+     * Acomptes (02/12/2026), selon la preuve : acompte ⇒ « acompte payé » (le reste reste dû avant `balanceDueAt`, aucune
+     * préparation) ; reste ou total ⇒ « confirmée ». Validation manuelle : tout le total ; après l'acompte, seulement si
+     * l'admin avait la réservation sous les yeux à ce stade (`expectedStatus` = deposit_paid) : un second clic sur la
+     * validation de l'acompte ne valide jamais le reste.
+     *
      * @param array{expectedStatus?: string, proofSha256?: ?string} $seen ce que l'admin avait sous les yeux
      */
     public function validatePayment(Admin $admin, Reservation $reservation, ?string $note, array $seen = []): void
@@ -86,35 +93,80 @@ final class AdminReservationActions
         $this->assertSuperAdmin($admin, 'Seul le super admin peut valider un paiement.');
 
         $manual = false;
-        $changed = $this->lifecycle->locked($reservation, function (Reservation $r, \DateTimeImmutable $now) use ($admin, $note, $seen, &$manual): bool {
-            $this->expireOrFail($r, $now);
-            if ($r->getStatus() === Reservation::STATUS_CONFIRMED) {
-                return false; // déjà validé (double clic) : rien à refaire
-            }
-            $this->assertStillAsSeen($r, $seen);
-            if (!\in_array($r->getStatus(), [Reservation::STATUS_PENDING_VALIDATION, ...Reservation::AWAITING_PAYMENT], true)) {
-                throw $this->invalidStatus($r, 'Le paiement de cette réservation n’est plus à valider.');
-            }
+        $kind = ReservationProof::KIND_FULL;
+        $amount = 0;
+        try {
+            $changed = $this->lifecycle->locked($reservation, function (Reservation $r, \DateTimeImmutable $now) use ($admin, $note, $seen, &$manual, &$kind, &$amount): bool {
+                $this->expireOrFail($r, $now);
+                if ($r->getStatus() === Reservation::STATUS_CONFIRMED) {
+                    return false; // déjà validé (double clic) : rien à refaire
+                }
+                $proof = $r->latestProof();
+                if ($r->getStatus() === Reservation::STATUS_DEPOSIT_PAID && ($seen['expectedStatus'] ?? null) !== Reservation::STATUS_DEPOSIT_PAID) {
+                    // Acompte déjà validé : second clic sur la même preuve, rien à refaire ; sinon l'écran n'est plus à jour
+                    if ($proof !== null && $proof->getStatus() === ReservationProof::STATUS_ACCEPTED
+                        && (!\array_key_exists('proofSha256', $seen) || $seen['proofSha256'] === $proof->getSha256())) {
+                        return false;
+                    }
+                    $this->assertStillAsSeen($r, ['expectedStatus' => (string) ($seen['expectedStatus'] ?? '')]);
+                }
+                $this->assertStillAsSeen($r, $seen);
+                if (!\in_array($r->getStatus(), [Reservation::STATUS_PENDING_VALIDATION, ...Reservation::PAYMENT_DUE], true)) {
+                    throw $this->invalidStatus($r, 'Le paiement de cette réservation n’est plus à valider.');
+                }
 
-            $proof = $r->latestProof();
-            $manual = $proof === null || $proof->getStatus() !== ReservationProof::STATUS_PENDING;
-            if (!$manual) {
-                $proof->setStatus(ReservationProof::STATUS_ACCEPTED);
-            }
-            $r->setRejection(null, null)->setPaidAt($now);
-            $r->record(Reservation::STATUS_CONFIRMED, Reservation::ACTOR_SHOP, $note ?? 'Paiement validé par la boutique.', $now, $admin);
+                $manual = $proof === null || $proof->getStatus() !== ReservationProof::STATUS_PENDING;
+                if ($manual) {
+                    $kind = $r->hasDeposit() ? ReservationProof::KIND_BALANCE : ReservationProof::KIND_FULL;
+                } else {
+                    $proof->setStatus(ReservationProof::STATUS_ACCEPTED);
+                    $kind = $proof->getKind();
+                }
+                $r->setRejection(null, null);
 
-            return true;
-        }, commitOnError: true);
+                if ($kind === ReservationProof::KIND_DEPOSIT && $proof !== null) {
+                    // Acompte : le reste se paie avant la date limite (au moins 24 h si l'acompte est validé tard)
+                    $amount = $proof->getAmount();
+                    $deadline = max($r->getBalanceDueAt(), $now->modify(sprintf('+%d hours', DepositRules::MIN_BALANCE_HOURS)));
+                    $r->setAmountPaid($amount)
+                        ->setBalanceDueAt($deadline)
+                        ->setExpiresAt($deadline)
+                        ->setExpiringNotifiedAt(null)
+                        ->setBalanceRemindedAt(null);
+                    $r->record(
+                        Reservation::STATUS_DEPOSIT_PAID,
+                        Reservation::ACTOR_SHOP,
+                        $note ?? sprintf('Acompte de %s validé par la boutique. Reste à payer : %s.', Fcfa::format($amount), Fcfa::format($r->balanceDue())),
+                        $now,
+                        $admin,
+                    );
+
+                    return true;
+                }
+
+                $amount = $r->balanceDue() > 0 ? $r->balanceDue() : $r->getTotal();
+                $r->setAmountPaid($r->getTotal())->setPaidAt($now);
+                if ($kind !== ReservationProof::KIND_BALANCE || $r->getDepositPercent() === null) {
+                    $r->setDepositPercent(100); // payé en une fois (même après une capture d'acompte refusée)
+                }
+                $default = $kind === ReservationProof::KIND_BALANCE ? 'Reste du paiement validé par la boutique.' : 'Paiement validé par la boutique.';
+                $r->record(Reservation::STATUS_CONFIRMED, Reservation::ACTOR_SHOP, $note ?? $default, $now, $admin);
+
+                return true;
+            }, commitOnError: true);
+        } finally {
+            $this->notifyInlineExpiry($reservation);
+        }
 
         if ($changed) {
-            $this->audit->record('payment.validated', $admin, ['ref' => $reservation->getRef(), 'total' => $reservation->getTotal(), 'manual' => $manual]);
+            $this->audit->record('payment.validated', $admin, ['ref' => $reservation->getRef(), 'total' => $reservation->getTotal(), 'manual' => $manual, 'kind' => $kind, 'amount' => $amount]);
             $this->notifier->paymentValidated($reservation, $admin);
         }
     }
 
     /**
-     * Preuve rejetée : motif montré au client, qui a de nouveau au moins 6 h pour en envoyer une autre.
+     * Preuve rejetée : motif montré au client, qui a de nouveau au moins 6 h pour en envoyer une autre. Preuve du reste :
+     * la réservation revient à « acompte payé » (l'acompte reste acquis), même délai.
      *
      * @param array{expectedStatus?: string, proofSha256?: ?string} $seen ce que l'admin avait sous les yeux
      */
@@ -127,20 +179,30 @@ final class AdminReservationActions
             if ($r->getStatus() === Reservation::STATUS_PAYMENT_REJECTED) {
                 return false; // déjà rejeté (double clic)
             }
+            $proof = $r->latestProof();
+            if ($r->getStatus() === Reservation::STATUS_DEPOSIT_PAID && $r->getRejectionReason() !== null
+                && $proof !== null && $proof->getStatus() === ReservationProof::STATUS_REJECTED
+                && ($seen['proofSha256'] ?? $proof->getSha256()) === $proof->getSha256()) {
+                return false; // preuve du reste déjà rejetée (double clic)
+            }
             $this->assertStillAsSeen($r, $seen);
             if ($r->getStatus() !== Reservation::STATUS_PENDING_VALIDATION) {
                 throw $this->invalidStatus($r, 'Seule une preuve en attente de vérification peut être rejetée.');
             }
 
-            $proof = $r->latestProof();
             if ($proof !== null && $proof->getStatus() === ReservationProof::STATUS_PENDING) {
                 $proof->setStatus(ReservationProof::STATUS_REJECTED);
             }
-            $deadline = $now->modify(sprintf('+%d hours', self::RESEND_HOURS));
+            $deadline = max($r->getExpiresAt(), $now->modify(sprintf('+%d hours', self::RESEND_HOURS)));
             $r->setRejection($reason, $now)
-                ->setExpiresAt(max($r->getExpiresAt(), $deadline))
+                ->setExpiresAt($deadline)
                 ->setExpiringNotifiedAt(null); // nouveau rappel « bientôt expirée » possible
-            $r->record(Reservation::STATUS_PAYMENT_REJECTED, Reservation::ACTOR_SHOP, $reason, $now, $admin);
+            if ($r->hasDeposit()) {
+                $r->setBalanceDueAt($deadline);
+                $r->record(Reservation::STATUS_DEPOSIT_PAID, Reservation::ACTOR_SHOP, $reason, $now, $admin);
+            } else {
+                $r->record(Reservation::STATUS_PAYMENT_REJECTED, Reservation::ACTOR_SHOP, $reason, $now, $admin);
+            }
 
             return true;
         });
@@ -237,23 +299,35 @@ final class AdminReservationActions
         $this->notifier->statusChanged($reservation, $admin);
     }
 
-    /** Annulation par la boutique (super admin) : articles remis en vente, motif affiché au client. */
-    public function cancel(Admin $admin, Reservation $reservation, string $reason): void
+    /**
+     * Annulation par la boutique (super admin) : articles remis en vente, motif affiché au client. Un acompte validé est
+     * à rembourser (la boutique annule) ; sauf `$clientRequest` (le client a demandé l'annulation, par téléphone…) :
+     * l'acompte est alors rendu en MALOWS, comme si le client avait annulé dans l'application.
+     */
+    public function cancel(Admin $admin, Reservation $reservation, string $reason, bool $clientRequest = false): void
     {
         $this->assertSuperAdmin($admin, 'Seul le super admin peut annuler une réservation.');
 
-        $this->lifecycle->locked($reservation, function (Reservation $r, \DateTimeImmutable $now) use ($admin, $reason): void {
-            if ($r->isOverdue($now)) {
+        try {
+            $this->lifecycle->locked($reservation, function (Reservation $r, \DateTimeImmutable $now) use ($admin, $reason, $clientRequest): void {
+                $this->expireIfOverdue($r, $now);
+                $this->assertNotFinal($r);
                 $this->lifecycle->releaseStock($r);
-                $r->record(Reservation::STATUS_EXPIRED, Reservation::ACTOR_SYSTEM, 'Délai de paiement dépassé : articles remis en vente.', $now);
-                $this->em->flush();
-            }
-            $this->assertNotFinal($r);
-            $this->lifecycle->releaseStock($r);
-            $r->record(Reservation::STATUS_CANCELLED, Reservation::ACTOR_SHOP, $reason, $now, $admin);
-        }, commitOnError: true);
+                $note = $reason;
+                if ($clientRequest) {
+                    $deposit = $r->forfeitableDeposit();
+                    $credit = $this->wallet->convertDeposit($r, $now);
+                    if ($r->getDepositCredit() !== null) {
+                        $note = rtrim($reason, '. ') . sprintf('. Annulée à la demande du client : acompte de %s rendu en %s MALOWS.', Fcfa::format($deposit), Fcfa::number($credit));
+                    }
+                }
+                $r->record(Reservation::STATUS_CANCELLED, Reservation::ACTOR_SHOP, $note, $now, $admin);
+            }, commitOnError: true);
+        } finally {
+            $this->notifyInlineExpiry($reservation);
+        }
 
-        $this->audit->record('reservation.cancelled', $admin, ['ref' => $reservation->getRef(), 'total' => $reservation->getTotal(), 'reason' => $reason, 'refundDue' => $reservation->isRefundDue()]);
+        $this->audit->record('reservation.cancelled', $admin, ['ref' => $reservation->getRef(), 'total' => $reservation->getTotal(), 'reason' => $reason, 'refundDue' => $reservation->isRefundDue(), 'refundAmount' => $reservation->refundAmount(), 'clientRequest' => $clientRequest, 'depositCredit' => $reservation->getDepositCredit()]);
         $this->notifier->cancelledByShop($reservation, $admin);
     }
 
@@ -399,16 +473,41 @@ final class AdminReservationActions
         }
     }
 
-    /** Échéance dépassée sans paiement : expirée tout de suite (stock remis), puis refus. */
+    /** Échéance dépassée sans paiement : expirée tout de suite (stock remis, acompte rendu en MALOWS), puis refus. */
     private function expireOrFail(Reservation $r, \DateTimeImmutable $now): void
     {
-        if ($r->isOverdue($now)) {
-            $this->lifecycle->releaseStock($r);
-            $r->record(Reservation::STATUS_EXPIRED, Reservation::ACTOR_SYSTEM, 'Délai de paiement dépassé : articles remis en vente.', $now);
-            $this->em->flush();
-            throw new ApiException(409, 'RESERVATION_EXPIRED', 'Le délai de paiement est dépassé : la réservation a expiré et ses articles ont été remis en vente.', ['status' => $r->getStatus()]);
+        if ($this->expireIfOverdue($r, $now)) {
+            $message = $r->getDepositCredit() !== null
+                ? sprintf('Le reste n’a pas été payé à temps : la réservation a expiré, l’acompte a été rendu au client en %s MALOWS et les articles ont été remis en vente.', Fcfa::number($r->getDepositCredit()))
+                : 'Le délai de paiement est dépassé : la réservation a expiré et ses articles ont été remis en vente.';
+            throw new ApiException(409, 'RESERVATION_EXPIRED', $message, ['status' => $r->getStatus()]);
         }
         $this->assertNotFinal($r);
+    }
+
+    /** @var array<int, true> réservations expirées pendant une action de l'équipe : à notifier une fois enregistrées */
+    private array $expiredInline = [];
+
+    /** Échéance dépassée : « expirée » tout de suite (sous le verrou de l'appelant). @return bool expirée maintenant */
+    private function expireIfOverdue(Reservation $r, \DateTimeImmutable $now): bool
+    {
+        if (!$r->isOverdue($now)) {
+            return false;
+        }
+        $this->lifecycle->expireLocked($r, $now);
+        $this->em->flush();
+        $this->expiredInline[spl_object_id($r)] = true;
+
+        return true;
+    }
+
+    /** Une fois la transaction terminée : client et équipe prévenus d'une expiration constatée pendant l'action. */
+    private function notifyInlineExpiry(Reservation $r): void
+    {
+        if (isset($this->expiredInline[spl_object_id($r)])) {
+            unset($this->expiredInline[spl_object_id($r)]);
+            $this->notifier->expired($r);
+        }
     }
 
     private function invalidStatus(Reservation $r, string $message): ApiException
