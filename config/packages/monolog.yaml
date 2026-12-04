@@ -66,6 +66,11 @@ when@test:
             whatsapp:
                 type: test
                 channels: [whatsapp]
+            # Erreurs remontées pendant les tests : gardées en mémoire, jamais dans var/log/client-errors-*.log (les
+            # fausses erreurs des tests s'y mêlaient aux vraies).
+            client_errors:
+                type: test
+                channels: [client_errors]
             nested:
                 type: stream
                 path: "%kernel.logs_dir%/%kernel.environment%.log"
