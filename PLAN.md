@@ -271,7 +271,7 @@ Reste avant l’ouverture : la mise en ligne elle-même (P10).
 | 2026-11-24 | Taille ou couleur ajoutée par un collègue pendant une modification (choix par défaut, P9) | Son stock est gardé (il n’est plus remis à 0) |
 | 2026-12-10 | QR code de paiement dessiné par l’application, avec le montant | L’image des réglages ne sert plus qu’à un opérateur sans code USSD ; étape « Depuis un autre téléphone » mise à jour par migration |
 | 2026-12-10 | 6 derniers caractères du numéro de transaction, facultatifs | Doublon signalé en comparant la fin ; deux numéros entiers sont toujours comparés en entier |
-| 2026-12-10 | 1 MALOW = 1 FCFA (2 FCFA avant) ; 1 000 MALOWS offerts à l’inscription = 1 000 FCFA | Soldes existants × 2 par migration (choix par défaut : personne ne perd d’argent, les acomptes convertis sont celui du client) ; nombre de MALOWS des autres bonus inchangé |
+| 2026-12-10 | 1 MALOW = 1 FCFA (2 FCFA avant) ; 1 000 MALOWS offerts à l’inscription = 1 000 FCFA | Soldes existants laissés tels quels (comptes d’essai seulement, décision du propriétaire) ; nombre de MALOWS des autres bonus inchangé ; migration de textes seulement |
 
 ## Points ouverts (à décider)
 

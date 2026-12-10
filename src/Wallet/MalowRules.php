@@ -5,7 +5,7 @@ namespace App\Wallet;
 /**
  * Règles des MALOWS, la monnaie du portefeuille client (29/11/2026, décision du propriétaire) :
  *  - 1 MALOW = 1 FCFA de réduction sur les articles depuis le 10/12/2026 (2 FCFA avant). Valeur fixe : la changer
- *    demande une migration des soldes (Version20261210180000), sinon les clients gagnent ou perdent de l'argent ;
+ *    change la valeur des soldes ; avec de vrais clients, il faudrait aussi convertir leurs soldes ;
  *  - bonus de bienvenue à la création du compte ;
  *  - pourcentage du prix des articles payé, rendu en MALOWS quand la réservation est retirée ou livrée ;
  *  - parrainage : bonus au parrain quand son filleul s'inscrit avec son lien, puis quand le premier achat du filleul
