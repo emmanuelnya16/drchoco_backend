@@ -20,6 +20,9 @@ class ReservationRepository extends ServiceEntityRepository
     /** Séparateurs ignorés dans une référence de transaction Mobile Money. */
     private const TRANSACTION_SEPARATORS = ['.', '-', '_', ' ', '/', ':', '#'];
 
+    /** Caractères demandés au client : la fin du numéro de transaction (« B09996 »). */
+    private const TRANSACTION_CODE_LENGTH = 6;
+
     public function __construct(ManagerRegistry $registry)
     {
         parent::__construct($registry, Reservation::class);
@@ -389,25 +392,31 @@ class ReservationRepository extends ServiceEntityRepository
     /**
      * Autres réservations dont une preuve déclare la même référence de transaction (contrôle anti-fraude de
      * l'administration) : comparée sans casse, espaces ni ponctuation (« MP2411.1234.A1 » = « mp24111234a1 »).
+     * Depuis le 10/12/2026, l'application ne demande que les 6 derniers caractères : une référence de 6 caractères est
+     * comparée à la fin des références entières (« B09996 » = « CO261108.1455.B09996 »).
      *
      * @return list<string>
      */
     public function refsWithTransaction(string $transactionId, int $exceptId, int $limit = 10): array
     {
         $normalized = strtoupper(str_replace(self::TRANSACTION_SEPARATORS, '', $transactionId));
-        if (\strlen($normalized) < 6) {
+        if (\strlen($normalized) < self::TRANSACTION_CODE_LENGTH) {
             return []; // trop court pour être une vraie référence
         }
         $column = 'UPPER(p.transaction_id)';
         foreach (self::TRANSACTION_SEPARATORS as $separator) {
             $column = sprintf("REPLACE(%s, '%s', '')", $column, $separator);
         }
+        // Fin seule déclarée : comparée à toutes les fins ; référence entière : à elle-même et aux fins seules
+        [$match, $values] = \strlen($normalized) === self::TRANSACTION_CODE_LENGTH
+            ? [sprintf('RIGHT(%s, %d) = ?', $column, self::TRANSACTION_CODE_LENGTH), [$normalized]]
+            : [$column . ' IN (?, ?)', [$normalized, substr($normalized, -self::TRANSACTION_CODE_LENGTH)]];
 
         return array_map('strval', $this->getEntityManager()->getConnection()->fetchFirstColumn(
             'SELECT DISTINCT r.ref FROM reservation_proofs p INNER JOIN reservations r ON r.id = p.reservation_id
-             WHERE p.transaction_id IS NOT NULL AND p.reservation_id <> ? AND r.ref IS NOT NULL AND ' . $column . ' = ?
+             WHERE p.transaction_id IS NOT NULL AND p.reservation_id <> ? AND r.ref IS NOT NULL AND ' . $match . '
              ORDER BY r.ref LIMIT ' . max(1, $limit),
-            [$exceptId, $normalized],
+            [$exceptId, ...$values],
         ));
     }
 

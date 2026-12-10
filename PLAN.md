@@ -269,6 +269,8 @@ Reste avant l’ouverture : la mise en ligne elle-même (P10).
 | 2026-11-24 | Photos du catalogue (choix par défaut, P9) | Seulement les photos importées (Cloudinary) ou du site ; 30 catégories au plus |
 | 2026-11-24 | Nouveau code marchand ou USSD (choix par défaut, P9) | L’ancien QR code est retiré tant qu’une nouvelle image n’est pas fournie |
 | 2026-11-24 | Taille ou couleur ajoutée par un collègue pendant une modification (choix par défaut, P9) | Son stock est gardé (il n’est plus remis à 0) |
+| 2026-12-10 | QR code de paiement dessiné par l’application, avec le montant | L’image des réglages ne sert plus qu’à un opérateur sans code USSD ; étape « Depuis un autre téléphone » mise à jour par migration |
+| 2026-12-10 | 6 derniers caractères du numéro de transaction, facultatifs | Doublon signalé en comparant la fin ; deux numéros entiers sont toujours comparés en entier |
 
 ## Points ouverts (à décider)
 

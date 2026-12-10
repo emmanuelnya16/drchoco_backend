@@ -91,6 +91,24 @@ final class AdminMoneyTest extends AdminReservationTestCase
         self::assertSame([], $this->adminDetail($owner, $refs[3])['duplicateTransactionRefs'], 'trop courte pour être comparée');
     }
 
+    public function testTheLastSixCharactersOfATransactionAreEnoughToFindItAgain(): void
+    {
+        $refs = [];
+        foreach (['CO261108.1455.B09996', 'B09996', 'CO261109.0801.B09996', 'b09 996', 'C09996'] as $i => $transaction) {
+            $phone = '+23769000002' . $i;
+            $token = $this->loginNamed($phone, 'Client');
+            $refs[$i] = $this->reserve($token, $this->pickup(self::DLA_VARIANT, override: ['phone' => $phone]))['ref'];
+            $this->uploadProof($token, $refs[$i], $this->file(self::pngWithText('Comment', 'capture ' . $i)), ['operator' => 'orange', 'transactionId' => $transaction]);
+            self::assertSame(201, $this->httpStatus(), (string) $this->client->getResponse()->getContent());
+        }
+        $owner = $this->ownerToken();
+        $duplicates = fn (int $i): array => $this->adminDetail($owner, $refs[$i])['duplicateTransactionRefs'];
+        self::assertSame([$refs[1], $refs[3]], $duplicates(0), 'référence entière : les fins seules, pas une autre référence entière');
+        self::assertSame([$refs[0], $refs[2], $refs[3]], $duplicates(1), 'fin seule : toutes les références qui finissent ainsi');
+        self::assertSame([$refs[1], $refs[3]], $duplicates(2));
+        self::assertSame([], $duplicates(4));
+    }
+
     public function testACatalogPriceDifferentFromTheReservedPriceIsShown(): void
     {
         $owner = $this->ownerToken();

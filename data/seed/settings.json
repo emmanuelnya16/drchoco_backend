@@ -28,7 +28,7 @@
         "qrImageUrl": "/paiement/qr-orange-money.png",
         "steps": [
           "Appuyez sur « Composer le code de paiement » ou copiez le code USSD complet (le montant de votre facture y est déjà intégré automatiquement).",
-          "Depuis un autre téléphone : scannez le QR code, le clavier s’ouvre avec le code marchand ; ajoutez le montant exact (sans espace) puis « # » et lancez l’appel.",
+          "Depuis un autre téléphone : scannez le QR code, le code de paiement s’affiche avec le montant ; il reste à lancer l’appel.",
           "Code marchand : 909935 · Numéro de compte Orange Money : 640073363.",
           "Vérifiez que le destinataire affiché est « DR CHOCO L'INCOMPRIS SARL (SODISERV) », puis validez avec OK et votre code secret Orange Money."
         ],
@@ -43,7 +43,7 @@
         "qrImageUrl": "/paiement/qr-mtn-momo.png",
         "steps": [
           "Appuyez sur « Composer le code de paiement » ou copiez le code USSD complet (le montant de votre facture y est déjà intégré automatiquement).",
-          "Depuis un autre téléphone : scannez le QR code, le clavier s’ouvre avec le code marchand ; ajoutez le montant exact (sans espace) puis « # » et lancez l’appel.",
+          "Depuis un autre téléphone : scannez le QR code, le code de paiement s’affiche avec le montant ; il reste à lancer l’appel.",
           "Identifiant de l’agent (Agent ID) : 00267749, le même que sur l’affiche et le QR code de la boutique.",
           "Vérifiez que le nom du marchand est « DR CHOCO L'INCOMPRIS SARL (SODISERV) », puis validez avec votre code PIN MTN Mobile Money."
         ],
