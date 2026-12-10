@@ -4,7 +4,8 @@ namespace App\Wallet;
 
 /**
  * Règles des MALOWS, la monnaie du portefeuille client (29/11/2026, décision du propriétaire) :
- *  - 1 MALOW = 2 FCFA de réduction sur les articles (valeur fixe : la changer changerait la valeur des soldes) ;
+ *  - 1 MALOW = 1 FCFA de réduction sur les articles depuis le 10/12/2026 (2 FCFA avant). Valeur fixe : la changer
+ *    demande une migration des soldes (Version20261210180000), sinon les clients gagnent ou perdent de l'argent ;
  *  - bonus de bienvenue à la création du compte ;
  *  - pourcentage du prix des articles payé, rendu en MALOWS quand la réservation est retirée ou livrée ;
  *  - parrainage : bonus au parrain quand son filleul s'inscrit avec son lien, puis quand le premier achat du filleul
@@ -14,7 +15,7 @@ namespace App\Wallet;
  */
 final class MalowRules
 {
-    public const VALUE_FCFA = 2;
+    public const VALUE_FCFA = 1;
     public const SHARE_EVERY_DAYS = 7;
 
     /** Valeurs de départ, et bornes acceptées dans l'administration. */

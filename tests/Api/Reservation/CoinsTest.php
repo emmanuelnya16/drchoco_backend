@@ -7,7 +7,7 @@ use App\Reservation\ReservationLifecycle;
 use App\Tests\ReservationTestCase;
 
 /**
- * Portefeuille de MALOWS (App\Wallet\CoinWallet) : 1 000 MALOWS offerts à la création du compte, 1 MALOW = 2 FCFA de
+ * Portefeuille de MALOWS (App\Wallet\CoinWallet) : 1 000 MALOWS offerts à la création du compte, 1 MALOW = 1 FCFA de
  * réduction sur les articles d'une réservation, MALOWS rendus si elle expire ou est annulée (gains : MalowsTest).
  * hoodie-barbele-noir : 45 000 FCFA (Yaoundé, retrait sans frais).
  */
@@ -33,7 +33,7 @@ final class CoinsTest extends ReservationTestCase
 
         // Valeur d'un MALOW et bonus annoncés à l'app
         $rules = $this->getJson('/api/settings/public')['coins'] ?? [];
-        self::assertSame([2, 1000], [$rules['valueFcfa'] ?? null, $rules['welcomeBonus'] ?? null]);
+        self::assertSame([1, 1000], [$rules['valueFcfa'] ?? null, $rules['welcomeBonus'] ?? null]);
     }
 
     public function testCoinsReduceTheAmountToPay(): void
@@ -44,17 +44,17 @@ final class CoinsTest extends ReservationTestCase
         $refused = $this->reserve($token, $this->pickup() + ['useCoins' => true, 'expectedTotal' => 45000]);
         self::assertSame(409, $this->httpStatus());
         self::assertSame('PRICE_CHANGED', $refused['code']);
-        self::assertSame(43000, $refused['details']['total']);
-        self::assertSame(2000, $refused['details']['coinsDiscount']);
+        self::assertSame(44000, $refused['details']['total']);
+        self::assertSame(1000, $refused['details']['coinsDiscount']);
 
-        $data = $this->reserve($token, $this->pickup() + ['useCoins' => true, 'expectedTotal' => 43000]);
+        $data = $this->reserve($token, $this->pickup() + ['useCoins' => true, 'expectedTotal' => 44000]);
         self::assertSame(201, $this->httpStatus(), json_encode($data));
         self::assertSame('reserved', $data['status']);
         self::assertSame(45000, $data['subtotal']);
-        self::assertSame(43000, $data['total']);
+        self::assertSame(44000, $data['total']);
         self::assertSame(1000, $data['coinsUsed']);
-        self::assertSame(2000, $data['coinsDiscount']);
-        self::assertSame(['subtotal' => 45000, 'deliveryFee' => 0, 'total' => 43000, 'coinsDiscount' => 2000], $data['amount']);
+        self::assertSame(1000, $data['coinsDiscount']);
+        self::assertSame(['subtotal' => 45000, 'deliveryFee' => 0, 'total' => 44000, 'coinsDiscount' => 1000], $data['amount']);
         self::assertSame(0, $this->api('GET', '/api/me', $token)['coins']);
 
         // Plus de MALOWS : la réservation suivante est au prix plein, même en demandant les MALOWS
@@ -107,13 +107,13 @@ final class CoinsTest extends ReservationTestCase
     public function testCoinsCanPayAWholeCheapReservation(): void
     {
         $token = $this->loginNamed();
-        $this->em()->getConnection()->executeStatement("UPDATE products SET price = 1500 WHERE id = 'prod-01'");
+        $this->em()->getConnection()->executeStatement("UPDATE products SET price = 750 WHERE id = 'prod-01'");
 
         $data = $this->reserve($token, $this->pickup() + ['useCoins' => true, 'expectedTotal' => 0]);
         self::assertSame(201, $this->httpStatus(), json_encode($data));
         self::assertSame(0, $data['total']);
         self::assertSame(750, $data['coinsUsed']);
-        self::assertSame(1500, $data['coinsDiscount']);
+        self::assertSame(750, $data['coinsDiscount']);
         // Rien à payer : confirmée tout de suite
         self::assertSame('confirmed', $data['status']);
         self::assertSame(250, static::getContainer()->get(UserRepository::class)->findByPhone(self::PHONE)?->getCoins());

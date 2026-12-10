@@ -6,7 +6,7 @@ use App\Repository\UserRepository;
 use App\Tests\AdminReservationTestCase;
 
 /**
- * MALOWS (29/11/2026, App\Wallet\MalowRules) : 1 MALOW = 2 FCFA, 1 000 offerts à l'inscription, 2 % du prix des articles
+ * MALOWS (29/11/2026, App\Wallet\MalowRules) : 1 MALOW = 1 FCFA, 1 000 offerts à l'inscription, 2 % du prix des articles
  * payé rendus quand l'achat est retiré ou livré, parrainage (50 à l'inscription du filleul, 250 à son premier achat
  * terminé), 50 pour un partage du lien au plus une fois tous les 7 jours ; montants réglables par le super admin.
  * hoodie-barbele-noir : 45 000 FCFA (Yaoundé, retrait sans frais).
@@ -64,12 +64,12 @@ final class MalowsTest extends AdminReservationTestCase
         self::assertSame([1000, 1000], [$response['welcomeCoins'], $login['user']['coins']]);
 
         self::assertSame(
-            ['valueFcfa' => 2, 'welcomeBonus' => 1000, 'purchasePercent' => 2, 'referralSignupBonus' => 50, 'referralPurchaseBonus' => 250, 'shareBonus' => 50, 'shareEveryDays' => 7],
+            ['valueFcfa' => 1, 'welcomeBonus' => 1000, 'purchasePercent' => 2, 'referralSignupBonus' => 50, 'referralPurchaseBonus' => 250, 'shareBonus' => 50, 'shareEveryDays' => 7],
             $this->getJson('/api/settings/public')['coins'] ?? null,
         );
 
         $wallet = $this->wallet($login['token']);
-        self::assertSame([1000, 2000, 1000, 0], [$wallet['balance'], $wallet['valueFcfa'], $wallet['earned'], $wallet['spent']]);
+        self::assertSame([1000, 1000, 1000, 0], [$wallet['balance'], $wallet['valueFcfa'], $wallet['earned'], $wallet['spent']]);
         self::assertMatchesRegularExpression('/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/', $wallet['referralCode']);
         self::assertSame(['signedUp' => 0, 'purchased' => 0], $wallet['referrals']);
         self::assertSame(['bonus' => 50, 'everyDays' => 7, 'availableAt' => null], $wallet['share']);
@@ -100,7 +100,7 @@ final class MalowsTest extends AdminReservationTestCase
         self::assertSame(['reason' => 'referral_signup', 'amount' => 50], self::moves($wallet)[0]);
         self::assertArrayNotHasKey('refereeName', $wallet['movements'][0], 'prénom pas encore donné');
 
-        // Premier achat du filleul retiré : 2 % de 45 000 FCFA = 900 FCFA = 450 MALOWS pour lui, 250 pour le parrain
+        // Premier achat du filleul retiré : 2 % de 45 000 FCFA = 900 MALOWS pour lui, 250 pour le parrain
         $this->completedPickup(self::FRIEND);
         $wallet = $this->wallet($referrer);
         self::assertSame(1300, $wallet['balance']);
@@ -108,13 +108,13 @@ final class MalowsTest extends AdminReservationTestCase
         self::assertSame(['reason' => 'referral_buy', 'amount' => 250], self::moves($wallet)[0]);
         self::assertSame('Junior', $wallet['movements'][0]['refereeName'], 'prénom du filleul, jamais son numéro');
         self::assertArrayHasKey('reservationRef', $wallet['movements'][0]);
-        self::assertSame(1450, $users->findByPhone(self::FRIEND)?->getCoins());
+        self::assertSame(1900, $users->findByPhone(self::FRIEND)?->getCoins());
 
         // Deuxième achat du filleul : rien de plus pour le parrain
         $this->completedPickup(self::FRIEND);
         self::assertSame(1300, $this->wallet($referrer)['balance']);
         $this->em()->clear();
-        self::assertSame(1900, $users->findByPhone(self::FRIEND)?->getCoins());
+        self::assertSame(2800, $users->findByPhone(self::FRIEND)?->getCoins());
 
         // Un compte qui existe déjà ne devient pas filleul ; un code inconnu est ignoré
         $again = $this->loginWithReferral(self::PHONE, $code);
@@ -130,13 +130,13 @@ final class MalowsTest extends AdminReservationTestCase
     public function testThePurchaseRewardCountsOnlyWhatWasPaidForTheArticles(): void
     {
         $token = $this->loginNamed();
-        // 1 000 MALOWS utilisés = 2 000 FCFA de réduction : 43 000 FCFA payés, 2 % = 860 FCFA = 430 MALOWS
-        $ref = $this->completedPickup(self::PHONE, $this->pickup() + ['useCoins' => true, 'expectedTotal' => 43000]);
+        // 1 000 MALOWS utilisés = 1 000 FCFA de réduction : 44 000 FCFA payés, 2 % = 880 MALOWS
+        $ref = $this->completedPickup(self::PHONE, $this->pickup() + ['useCoins' => true, 'expectedTotal' => 44000]);
 
         $wallet = $this->wallet($token);
-        self::assertSame(430, $wallet['balance']);
-        self::assertSame([1430, 1000], [$wallet['earned'], $wallet['spent']]);
-        self::assertSame([['reason' => 'purchase', 'amount' => 430], ['reason' => 'spent', 'amount' => -1000], ['reason' => 'welcome', 'amount' => 1000]], self::moves($wallet));
+        self::assertSame(880, $wallet['balance']);
+        self::assertSame([1880, 1000], [$wallet['earned'], $wallet['spent']]);
+        self::assertSame([['reason' => 'purchase', 'amount' => 880], ['reason' => 'spent', 'amount' => -1000], ['reason' => 'welcome', 'amount' => 1000]], self::moves($wallet));
         self::assertSame($ref, $wallet['movements'][0]['reservationRef']);
 
         // Validé, prêt : rien tant que le colis n'est pas retiré
@@ -144,7 +144,7 @@ final class MalowsTest extends AdminReservationTestCase
         $owner = $this->ownerToken();
         $this->adminApi('POST', '/api/admin/reservations/' . $pending . '/validate-payment', $owner, []);
         $this->packageReady($owner, $pending, [$this->photo('colis 2')]);
-        self::assertSame(430, $this->wallet($token)['balance']);
+        self::assertSame(880, $this->wallet($token)['balance']);
     }
 
     public function testSharingTheLinkPaysAtMostOnceAWeek(): void
@@ -176,7 +176,7 @@ final class MalowsTest extends AdminReservationTestCase
         $data = $this->adminApi('PATCH', '/api/admin/settings', $owner, ['coins' => ['welcomeBonus' => 500, 'purchasePercent' => 5, 'shareBonus' => 0]]);
         self::assertSame(200, $this->httpStatus(), json_encode($data));
         self::assertSame(
-            ['valueFcfa' => 2, 'welcomeBonus' => 500, 'purchasePercent' => 5, 'referralSignupBonus' => 50, 'referralPurchaseBonus' => 250, 'shareBonus' => 0, 'shareEveryDays' => 7],
+            ['valueFcfa' => 1, 'welcomeBonus' => 500, 'purchasePercent' => 5, 'referralSignupBonus' => 50, 'referralPurchaseBonus' => 250, 'shareBonus' => 0, 'shareEveryDays' => 7],
             $this->getJson('/api/settings/public')['coins'],
         );
 

@@ -11,7 +11,7 @@ use Doctrine\ORM\EntityManagerInterface;
 /**
  * Portefeuille de MALOWS du client (27/11/2026, MALOWS depuis le 29/11/2026 ; règles : App\Wallet\MalowRules) :
  *  - bonus de bienvenue à la création du compte (une seule fois : le compte est créé une seule fois par numéro) ;
- *  - 1 MALOW = 2 FCFA de réduction sur les articles d'une réservation, au choix du client (jamais sur les frais de
+ *  - 1 MALOW = 1 FCFA de réduction sur les articles d'une réservation, au choix du client (jamais sur les frais de
  *    livraison) ; autant de MALOWS que le prix des articles le permet ; rendus si la réservation expire ou est annulée ;
  *  - acompte perdu (reste non payé à temps, annulation par le client après l'acompte) : rendu en MALOWS ;
  *  - gains : pourcentage d'un achat retiré ou livré, parrainage (inscription puis premier achat du filleul), partage du
@@ -79,7 +79,7 @@ final class CoinWallet
 
     /**
      * Acompte perdu (02/12/2026) : reste non payé à temps, ou réservation annulée par le client après l'acompte. Pas de
-     * remboursement : l'acompte validé est rendu en MALOWS (1 MALOW = 2 FCFA, même valeur), une seule fois, même à un
+     * remboursement : l'acompte validé est rendu en MALOWS (1 MALOW = 1 FCFA, même valeur), une seule fois, même à un
      * client bloqué (c'est son argent). Dans la transaction de l'appelant, sous le verrou de la réservation.
      *
      * @return int MALOWS donnés (0 : pas d'acompte à convertir, ou déjà converti)

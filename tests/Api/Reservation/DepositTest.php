@@ -186,18 +186,18 @@ final class DepositTest extends AdminReservationTestCase
         $this->wait(7 * 24 * 3600 + 60);
         self::assertStringContainsString('1 réservation(s) expirée(s)', $this->command('app:reservations:expire'));
         $detail = $this->clientDetail($token, $ref);
-        self::assertSame(['expired', 11250], [$detail['status'], $detail['payment']['depositCredit']]);
+        self::assertSame(['expired', 22500], [$detail['status'], $detail['payment']['depositCredit']]);
         self::assertSame(['first', 22500, 0], [$detail['payment']['stage'], $detail['payment']['amountPaid'], $detail['payment']['balanceDue']], 'terminée : plus rien n’est dû');
-        self::assertSame('Reste non payé à temps : acompte de ' . self::fcfa('22 500') . ' rendu en 11' . self::NNBSP . '250 MALOWS, articles remis en vente.', end($detail['timeline'])['note']);
-        self::assertSame($before + 11250, $this->coins());
+        self::assertSame('Reste non payé à temps : acompte de ' . self::fcfa('22 500') . ' rendu en 22' . self::NNBSP . '500 MALOWS, articles remis en vente.', end($detail['timeline'])['note']);
+        self::assertSame($before + 22500, $this->coins());
         self::assertSame($stock + 1, $this->stock(self::YDE_VARIANT));
         $movement = $this->em()->getConnection()->fetchAssociative("SELECT amount, reason, reward_key FROM coin_movements WHERE reason = 'deposit'");
-        self::assertSame(['11250', 'deposit'], [(string) $movement['amount'], $movement['reason']]);
+        self::assertSame(['22500', 'deposit'], [(string) $movement['amount'], $movement['reason']]);
         self::assertFalse($this->adminDetail($this->ownerToken(), $ref)['reservation']['refundDue'], 'converti : rien à rembourser');
 
         // Jamais deux fois
         $this->command('app:reservations:expire');
-        self::assertSame($before + 11250, $this->coins());
+        self::assertSame($before + 22500, $this->coins());
         $data = $this->proof($token, $ref, 'trop tard');
         self::assertSame([410, 'RESERVATION_EXPIRED'], [$this->httpStatus(), $data['code']]);
     }
@@ -209,8 +209,8 @@ final class DepositTest extends AdminReservationTestCase
 
         $data = $this->proof($token, $ref, 'reste en retard');
         self::assertSame([410, 'RESERVATION_EXPIRED'], [$this->httpStatus(), $data['code']]);
-        self::assertStringContainsString('rendu en 4' . self::NNBSP . '500 MALOWS', $data['message']);
-        self::assertSame(4500, (int) $this->em()->getConnection()->fetchOne('SELECT deposit_credit FROM reservations WHERE ref = ?', [$ref]));
+        self::assertStringContainsString('rendu en 9' . self::NNBSP . '000 MALOWS', $data['message']);
+        self::assertSame(9000, (int) $this->em()->getConnection()->fetchOne('SELECT deposit_credit FROM reservations WHERE ref = ?', [$ref]));
     }
 
     public function testTheClientMustAcceptLosingTheDepositToCancel(): void
@@ -220,19 +220,19 @@ final class DepositTest extends AdminReservationTestCase
 
         $data = $this->api('POST', "/api/reservations/$ref/cancel", $token, []);
         self::assertSame([409, 'DEPOSIT_WOULD_BE_LOST'], [$this->httpStatus(), $data['code']]);
-        self::assertSame(['amountPaid' => 9000, 'coins' => 4500, 'refund' => 0], $data['details']);
+        self::assertSame(['amountPaid' => 9000, 'coins' => 9000, 'refund' => 0], $data['details']);
         self::assertSame('deposit_paid', $this->clientDetail($token, $ref)['status']);
 
         $data = $this->api('POST', "/api/reservations/$ref/cancel", $token, ['acceptDepositLoss' => true]);
         self::assertSame(200, $this->httpStatus(), json_encode($data));
         self::assertSame(['status', 'reservation'], array_keys($data));
-        self::assertSame(['cancelled', 4500], [$data['status'], $data['reservation']['payment']['depositCredit']]);
-        self::assertSame('Annulée par le client. Acompte de ' . self::fcfa('9 000') . ' rendu en 4' . self::NNBSP . '500 MALOWS.', end($data['reservation']['timeline'])['note']);
-        self::assertSame($before + 4500, $this->coins());
+        self::assertSame(['cancelled', 9000], [$data['status'], $data['reservation']['payment']['depositCredit']]);
+        self::assertSame('Annulée par le client. Acompte de ' . self::fcfa('9 000') . ' rendu en 9' . self::NNBSP . '000 MALOWS.', end($data['reservation']['timeline'])['note']);
+        self::assertSame($before + 9000, $this->coins());
         $admin = $this->adminDetail($owner, $ref)['reservation'];
         self::assertFalse($admin['refundDue']);
         $done = $this->getJson('/api/reservations?scope=done', $token);
-        self::assertSame([$ref, 4500], [$done['items'][0]['ref'], $done['items'][0]['depositCredit'] ?? null], 'historique : MALOWS donnés');
+        self::assertSame([$ref, 9000], [$done['items'][0]['ref'], $done['items'][0]['depositCredit'] ?? null], 'historique : MALOWS donnés');
     }
 
     public function testPayingTheBalanceThenCancellingStillKeepsTheDeposit(): void
@@ -246,12 +246,12 @@ final class DepositTest extends AdminReservationTestCase
 
         $data = $this->api('POST', "/api/reservations/$ref/cancel", $token, []);
         self::assertSame([409, 'DEPOSIT_WOULD_BE_LOST'], [$this->httpStatus(), $data['code']]);
-        self::assertSame(['amountPaid' => 9000, 'coins' => 4500, 'refund' => 36000], $data['details']);
+        self::assertSame(['amountPaid' => 9000, 'coins' => 9000, 'refund' => 36000], $data['details']);
         self::assertStringContainsString('Le reste payé (' . self::fcfa('36 000') . ') vous sera remboursé', $data['message']);
 
         $data = $this->api('POST', "/api/reservations/$ref/cancel", $token, ['acceptDepositLoss' => true]);
-        self::assertSame(['cancelled', 4500], [$data['status'], $data['reservation']['payment']['depositCredit']]);
-        self::assertSame($before + 4500, $this->coins());
+        self::assertSame(['cancelled', 9000], [$data['status'], $data['reservation']['payment']['depositCredit']]);
+        self::assertSame($before + 9000, $this->coins());
         $admin = $this->adminDetail($owner, $ref)['reservation'];
         self::assertSame([true, 36000], [$admin['refundDue'], $admin['refundAmount']], 'seul le reste est remboursé');
     }
@@ -264,9 +264,9 @@ final class DepositTest extends AdminReservationTestCase
         $data = $this->adminApi('POST', "/api/admin/reservations/$ref/cancel", $owner, ['reason' => 'Le client a appelé pour annuler', 'clientRequest' => true]);
         self::assertSame(200, $this->httpStatus(), json_encode($data));
         $admin = $this->adminDetail($owner, $ref)['reservation'];
-        self::assertSame(['cancelled', false, 4500], [$admin['status'], $admin['refundDue'], $admin['payment']['depositCredit']]);
-        self::assertSame('Le client a appelé pour annuler. Annulée à la demande du client : acompte de ' . self::fcfa('9 000') . ' rendu en 4' . self::NNBSP . '500 MALOWS.', end($admin['timeline'])['note']);
-        self::assertSame($before + 4500, $this->coins());
+        self::assertSame(['cancelled', false, 9000], [$admin['status'], $admin['refundDue'], $admin['payment']['depositCredit']]);
+        self::assertSame('Le client a appelé pour annuler. Annulée à la demande du client : acompte de ' . self::fcfa('9 000') . ' rendu en 9' . self::NNBSP . '000 MALOWS.', end($admin['timeline'])['note']);
+        self::assertSame($before + 9000, $this->coins());
     }
 
     public function testACancellationDuringTheBalanceCheckShowsTheCaptureToCheck(): void
@@ -288,7 +288,7 @@ final class DepositTest extends AdminReservationTestCase
 
         $data = $this->api('POST', "/api/reservations/$ref/cancel", $token, ['acceptDepositLoss' => true]);
         self::assertSame([422, 'CANCEL_NOT_ALLOWED', 'expired'], [$this->httpStatus(), $data['code'], $data['details']['status']]);
-        self::assertSame('Le reste n’a pas été payé à temps : votre acompte a été rendu en 4' . self::NNBSP . '500 MALOWS et les articles ont été remis en vente.', $data['message']);
+        self::assertSame('Le reste n’a pas été payé à temps : votre acompte a été rendu en 9' . self::NNBSP . '000 MALOWS et les articles ont été remis en vente.', $data['message']);
     }
 
     public function testAFullPaymentValidatedByHandAfterARejectedDepositIsAFullPayment(): void

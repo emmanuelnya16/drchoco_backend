@@ -504,7 +504,7 @@ final class SettingsEditor
     }
 
     /**
-     * Montants des MALOWS (App\Wallet\MalowRules) : seules les clés envoyées changent. La valeur d'un MALOW (2 FCFA) et
+     * Montants des MALOWS (App\Wallet\MalowRules) : seules les clés envoyées changent. La valeur d'un MALOW (1 FCFA) et
      * le délai entre deux bonus de partage (7 jours) ne se règlent pas.
      *
      * @param array<string, mixed> $next

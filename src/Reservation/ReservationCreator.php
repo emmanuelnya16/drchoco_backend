@@ -333,7 +333,7 @@ final class ReservationCreator
             $subtotal += $found[$id]->getProduct()->getPrice() * $line['quantity'];
         }
         $feePayment = (string) $this->settings->get()['deliveryFeePayment'];
-        // Pièces : 1 pièce = 20 FCFA, sur les articles seulement (Reservation::setAmounts)
+        // MALOWS (App\Wallet\MalowRules) : sur les articles seulement (Reservation::setAmounts)
         $coins = CoinWallet::discountFor($subtotal, $coinsBalance);
         $articles = $subtotal - $coins['discount'];
 
