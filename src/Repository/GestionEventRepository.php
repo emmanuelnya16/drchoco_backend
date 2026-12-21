@@ -17,11 +17,23 @@ class GestionEventRepository extends ServiceEntityRepository
     /**
      * Historique, le plus récent d'abord, par pages (`before` : identifiant du dernier élément de la page précédente).
      *
+     * `$prefixes` : familles d'actions gardées (« sale. », « cashier. »…), toutes si vide.
+     *
+     * @param list<string> $prefixes
+     *
      * @return list<GestionEvent>
      */
-    public function latest(int $limit, ?int $before = null, ?int $contactId = null): array
+    public function latest(int $limit, ?int $before = null, ?int $contactId = null, array $prefixes = []): array
     {
         $qb = $this->createQueryBuilder('e')->orderBy('e.id', 'DESC')->setMaxResults($limit);
+        if ($prefixes !== []) {
+            $or = $qb->expr()->orX();
+            foreach (array_values($prefixes) as $i => $prefix) {
+                $or->add("e.action LIKE :prefix$i");
+                $qb->setParameter("prefix$i", addcslashes($prefix, '%_\\\\') . '%');
+            }
+            $qb->andWhere($or);
+        }
         if ($before !== null) {
             $qb->andWhere('e.id < :before')->setParameter('before', $before);
         }
