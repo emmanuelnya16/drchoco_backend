@@ -46,17 +46,39 @@ class PushQueue
      */
     public function toAdmins(array $adminIds, PushMessage $message, ?int $reservationId = null): int
     {
+        [$from, $params] = $this->adminDevices($adminIds);
+
+        return $from === null ? 0 : $this->insert($from, $params, $message, $reservationId);
+    }
+
+    /**
+     * Nombre d'appareils de l'administration qui recevraient un message (essai à blanc de app:gestion:echeances).
+     *
+     * @param list<int> $adminIds
+     */
+    public function countAdmins(array $adminIds): int
+    {
+        [$from, $params] = $this->adminDevices($adminIds);
+
+        return $from === null ? 0 : (int) $this->db->fetchOne('SELECT COUNT(*) ' . $from, $params);
+    }
+
+    /**
+     * @param list<int> $adminIds
+     *
+     * @return array{0: ?string, 1: list<string>}
+     */
+    private function adminDevices(array $adminIds): array
+    {
         $adminIds = array_values(array_unique(array_map('intval', $adminIds)));
         if ($adminIds === []) {
-            return 0;
+            return [null, []];
         }
 
-        return $this->insert(
+        return [
             'FROM push_subscriptions s INNER JOIN admins a ON a.id = s.admin_id WHERE s.owner_kind = ? AND s.app IS NULL AND a.is_active = 1 AND s.last_seen_at >= ? AND s.admin_id IN (' . implode(', ', $adminIds) . ')',
             [PushSubscription::KIND_ADMIN, (new \DateTimeImmutable('@' . $this->clock->now()->getTimestamp()))->modify(sprintf('-%d days', self::ADMIN_DEVICE_IDLE_DAYS))->format('Y-m-d H:i:s')],
-            $message,
-            $reservationId,
-        );
+        ];
     }
 
     /**

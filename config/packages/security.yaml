@@ -74,11 +74,14 @@ security:
         # et l'abonnement de leur téléphone aux notifications
         - { path: ^/api/courier(/|$), roles: ROLE_COURIER }
         - { path: ^/api/admin/(me|auth/password|push/subscribe|push/unsubscribe)$, roles: [ROLE_ADMIN, ROLE_COURIER, ROLE_CASHIER] }
-        # Application Gestion (21/12/2026) : caisse et vérification d'un code pour les caissières et les super admins
-        # (contrôle fin dans les contrôleurs) ; tout le reste (caissières, fournisseurs, partenaires, rapports,
-        # historique, notifications) réservé aux super admins
-        - { path: ^/api/gestion/(sales|articles|verify)(/|$), roles: [ROLE_CASHIER, ROLE_SUPER_ADMIN] }
-        - { path: ^/api/gestion(/|$), roles: ROLE_SUPER_ADMIN }
+        # Application Gestion (21/12/2026, revu le 21/12) : la caissière enregistre tout (ventes, fournisseurs,
+        # partenaires, versements) ; l'administration (super admins) consulte seulement, et gère les comptes des
+        # caissières. Rapports et historique : administration ; notifications de l'application : caissières.
+        # Contrôle fin dans les contrôleurs.
+        - { path: ^/api/gestion/(cashiers|reports|events)(/|$), roles: ROLE_SUPER_ADMIN }
+        - { path: ^/api/gestion/push/, roles: ROLE_CASHIER }
+        - { path: ^/api/gestion(/|$), roles: [ROLE_CASHIER, ROLE_SUPER_ADMIN], methods: [GET] }
+        - { path: ^/api/gestion(/|$), roles: ROLE_CASHIER }
         # Administration : gestion des vendeurs, des livreurs et des administrateurs réservée aux super admins (owner, manager)
         - { path: ^/api/admin/(sellers|couriers|admins)(/|$), roles: ROLE_SUPER_ADMIN }
         # Réglages, livraison (villes, agences) et pages : super admin seulement (P8)

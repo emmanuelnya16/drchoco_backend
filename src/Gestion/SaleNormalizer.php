@@ -39,8 +39,9 @@ final class SaleNormalizer
                 'reason' => $sale->getCancelReason(),
             ] : null,
             'canCancel'     => $this->recorder->canCancel($viewer, $sale, $now),
-            'cancelUntil'   => $viewer->isCashier() && !$sale->isCancelled()
-                ? ApiDate::format($sale->getSoldAt()->modify(sprintf('+%d minutes', SaleRecorder::CANCEL_WINDOW_MINUTES)))
+            // Caissière : heure à partir de laquelle un motif est obligatoire pour annuler
+            'reasonRequiredFrom' => $viewer->isCashier() && !$sale->isCancelled()
+                ? ApiDate::format(SaleRecorder::reasonRequiredFrom($sale))
                 : null,
         ];
     }

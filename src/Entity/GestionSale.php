@@ -139,7 +139,7 @@ class GestionSale
     public function getCancelledBy(): ?Admin { return $this->cancelledBy; }
     public function getCancelReason(): ?string { return $this->cancelReason; }
 
-    public function cancel(Admin $by, string $reason, \DateTimeImmutable $at): static
+    public function cancel(Admin $by, ?string $reason, \DateTimeImmutable $at): static
     {
         $this->cancelledAt = $at;
         $this->cancelledBy = $by;

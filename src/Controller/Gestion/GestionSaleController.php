@@ -20,8 +20,9 @@ use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Security\Http\Attribute\CurrentUser;
 
 /**
- * Caisse de l'application Gestion (21/12/2026) : ventes de la boutique. Caissières (leurs ventes du jour) et super
- * admins (toutes les ventes) ; règle d'accès de config/packages/security.yaml, contrôle fin ici.
+ * Caisse de l'application Gestion (21/12/2026) : ventes de la boutique. Caissières (enregistrent, consultent et annulent
+ * leurs ventes) et super admins (consultent toutes les ventes) ; règle d'accès de config/packages/security.yaml,
+ * contrôle fin ici.
  */
 final class GestionSaleController
 {
@@ -46,7 +47,7 @@ final class GestionSaleController
 
     /**
      * GET /api/gestion/sales?date=AAAA-MM-JJ&cashierId=&city= → `{ date, sales, summary }`.
-     * Caissière : ses propres ventes d'aujourd'hui seulement (date et filtres ignorés).
+     * Caissière : ses propres ventes seulement, du jour demandé (filtres de caissière et de ville ignorés).
      */
     #[Route('/gestion/sales', name: 'api_gestion_sales', methods: ['GET'])]
     public function list(Request $request, #[CurrentUser] Admin $account): JsonResponse
@@ -54,12 +55,11 @@ final class GestionSaleController
         $now = $this->recorder->now();
         $cashier = null;
         $city = null;
+        $day = GestionPeriod::of('day', GestionPeriod::localDate(self::query($request, 'date'), $now));
         if ($account->isCashier()) {
-            $day = GestionPeriod::of('day', GestionPeriod::localDate(null, $now));
             $cashier = $account;
         } else {
             $this->assertSuperAdmin($account);
-            $day = GestionPeriod::of('day', GestionPeriod::localDate(self::query($request, 'date'), $now));
             $cashierId = self::query($request, 'cashierId');
             if ($cashierId !== null && $cashierId !== '') {
                 $cashier = ctype_digit($cashierId) && \strlen($cashierId) <= 10 ? $this->admins->findOneBy(['id' => (int) $cashierId, 'role' => Admin::ROLE_CASHIER]) : null;

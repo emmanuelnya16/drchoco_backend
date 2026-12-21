@@ -20,8 +20,9 @@ use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Security\Http\Attribute\CurrentUser;
 
 /**
- * Fournisseurs et boutiques partenaires (application Gestion, 21/12/2026), réservés au gérant et au propriétaire.
- * Chaque action renvoie la fiche à jour (compte, échéances, versements).
+ * Fournisseurs et boutiques partenaires (application Gestion, 21/12/2026) : la caissière crée les fiches et enregistre
+ * marchandises et versements ; l'administration (gérant, propriétaire) consulte seulement. Chaque action renvoie la
+ * fiche à jour (compte, échéances, versements).
  */
 final class GestionContactController
 {
@@ -36,7 +37,7 @@ final class GestionContactController
     #[Route('/gestion/contacts', name: 'api_gestion_contacts', methods: ['GET'])]
     public function list(Request $request, #[CurrentUser] Admin $admin): JsonResponse
     {
-        $this->assertManager($admin);
+        $this->assertReader($admin);
         $kind = $request->query->get('kind');
         if ($kind !== null && !\in_array($kind, GestionContact::KINDS, true)) {
             throw ApiException::validation(['kind' => 'Sens inconnu.'], 'Sens inconnu.');
@@ -71,7 +72,7 @@ final class GestionContactController
     #[Route('/gestion/contacts', name: 'api_gestion_contacts_create', methods: ['POST'])]
     public function create(Request $request, #[CurrentUser] Admin $admin): JsonResponse
     {
-        $this->assertManager($admin);
+        $this->assertCashier($admin);
         $contact = $this->book->create($admin, JsonBody::object($request));
 
         return $this->detail($contact, 201);
@@ -81,7 +82,7 @@ final class GestionContactController
     #[Route('/gestion/contacts/{id}', name: 'api_gestion_contacts_show', methods: ['GET'])]
     public function show(string $id, #[CurrentUser] Admin $admin): JsonResponse
     {
-        $this->assertManager($admin);
+        $this->assertReader($admin);
 
         return $this->detail($this->findContact($id));
     }
@@ -90,7 +91,7 @@ final class GestionContactController
     #[Route('/gestion/contacts/{id}', name: 'api_gestion_contacts_update', methods: ['PATCH'])]
     public function update(string $id, Request $request, #[CurrentUser] Admin $admin): JsonResponse
     {
-        $this->assertManager($admin);
+        $this->assertCashier($admin);
 
         return $this->detail($this->book->update($admin, $this->findContact($id), JsonBody::object($request)));
     }
@@ -99,7 +100,7 @@ final class GestionContactController
     #[Route('/gestion/contacts/{id}/debts', name: 'api_gestion_contacts_debt', methods: ['POST'])]
     public function addDebt(string $id, Request $request, #[CurrentUser] Admin $admin): JsonResponse
     {
-        $this->assertManager($admin);
+        $this->assertCashier($admin);
         $contact = $this->findContact($id);
         $this->book->addDebt($admin, $contact, JsonBody::object($request));
 
@@ -110,7 +111,7 @@ final class GestionContactController
     #[Route('/gestion/contacts/{id}/payments', name: 'api_gestion_contacts_payment', methods: ['POST'])]
     public function addPayment(string $id, Request $request, #[CurrentUser] Admin $admin): JsonResponse
     {
-        $this->assertManager($admin);
+        $this->assertCashier($admin);
         $contact = $this->findContact($id);
         $this->book->addPayment($admin, $contact, JsonBody::object($request));
 
@@ -121,7 +122,7 @@ final class GestionContactController
     #[Route('/gestion/debts/{id}/cancel', name: 'api_gestion_debts_cancel', methods: ['POST'])]
     public function cancelDebt(string $id, Request $request, #[CurrentUser] Admin $admin): JsonResponse
     {
-        $this->assertManager($admin);
+        $this->assertCashier($admin);
         $debt = ctype_digit($id) && \strlen($id) <= 10 ? $this->debts->find((int) $id) : null;
         if (!$debt instanceof GestionDebt) {
             throw ApiException::notFound('DEBT_NOT_FOUND', 'Cette marchandise est introuvable.');
@@ -135,7 +136,7 @@ final class GestionContactController
     #[Route('/gestion/payments/{id}/cancel', name: 'api_gestion_payments_cancel', methods: ['POST'])]
     public function cancelPayment(string $id, Request $request, #[CurrentUser] Admin $admin): JsonResponse
     {
-        $this->assertManager($admin);
+        $this->assertCashier($admin);
         $payment = ctype_digit($id) && \strlen($id) <= 10 ? $this->payments->find((int) $id) : null;
         if (!$payment instanceof GestionPayment) {
             throw ApiException::notFound('PAYMENT_NOT_FOUND', 'Ce versement est introuvable.');
@@ -152,7 +153,7 @@ final class GestionContactController
     #[Route('/gestion/dues', name: 'api_gestion_dues', methods: ['GET'])]
     public function dues(Request $request, #[CurrentUser] Admin $admin): JsonResponse
     {
-        $this->assertManager($admin);
+        $this->assertReader($admin);
         $days = max(1, min(60, (int) $request->query->get('days', '7')));
         $today = $this->book->today();
         $limit = (new \DateTimeImmutable($today))->modify("+$days days")->format('Y-m-d');
@@ -190,10 +191,19 @@ final class GestionContactController
         return $contact ?? throw ApiException::notFound('CONTACT_NOT_FOUND', 'Cette fiche est introuvable.');
     }
 
-    private function assertManager(Admin $admin): void
+    /** Lecture : la caissière et l'administration. */
+    private function assertReader(Admin $admin): void
     {
-        if (!$admin->isSuperAdmin()) {
-            throw ApiException::forbidden('Réservé au gérant et au propriétaire.');
+        if (!$admin->isCashier() && !$admin->isSuperAdmin()) {
+            throw ApiException::forbidden('Réservé à la caissière et à l’administration.');
+        }
+    }
+
+    /** Écriture : la caissière seulement (l'administration consulte). */
+    private function assertCashier(Admin $admin): void
+    {
+        if (!$admin->isCashier()) {
+            throw ApiException::forbidden('C’est la caissière qui enregistre : l’administration consulte seulement.');
         }
     }
 }

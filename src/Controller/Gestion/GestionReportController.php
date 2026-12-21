@@ -18,7 +18,8 @@ use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Security\Http\Attribute\CurrentUser;
 
 /**
- * Rapports et historique de l'application Gestion (21/12/2026), réservés au gérant et au propriétaire.
+ * Rapports et historique de l'application Gestion (21/12/2026), consultés par le gérant et le propriétaire dans
+ * l'administration (« Gestion de la boutique »).
  */
 final class GestionReportController
 {
@@ -39,7 +40,7 @@ final class GestionReportController
 
     /**
      * GET /api/gestion/reports?period=day|week|month|quarter|year&date=AAAA-MM-JJ&city=Yaoundé|Douala
-     * → `{ period, previous, next, today, city, sales, previousSales, contacts }`. Sans date : la période en cours.
+     * → `{ period, previous, next, today, city, sales, previousSales, online, previousOnline, contacts }`. Sans date : la période en cours.
      */
     #[Route('/gestion/reports', name: 'api_gestion_reports', methods: ['GET'])]
     public function report(Request $request, #[CurrentUser] Admin $admin): JsonResponse

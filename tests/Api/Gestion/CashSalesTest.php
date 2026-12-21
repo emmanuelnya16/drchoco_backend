@@ -9,7 +9,8 @@ use App\Tests\AdminReservationTestCase;
 
 /**
  * Application Gestion, phase 1 (21/12/2026) : comptes des caissières, session jusqu'à 4 h du matin, ventes de la caisse
- * (sans doublon, heure corrigée, annulation dans les 15 minutes), suggestions de noms, « Vérifier un code ».
+ * (sans doublon, heure corrigée, annulation par la caissière : motif obligatoire après 15 minutes ; l'administration
+ * consulte seulement), suggestions de noms, « Vérifier un code ».
  */
 final class CashSalesTest extends AdminReservationTestCase
 {
@@ -134,9 +135,11 @@ final class CashSalesTest extends AdminReservationTestCase
         $this->sale($ben['token'], ['paymentMethod' => 'cash', 'lines' => [['label' => 'Jean slim', 'quantity' => 1, 'unitPrice' => 9000]]]);
         self::assertSame(201, $this->httpStatus());
 
-        // Caissière : ses ventes du jour seulement ; administrateur : toutes, avec les totaux
-        $mine = $this->adminApi('GET', '/api/gestion/sales?date=2020-01-01', $awa['token']);
+        // Caissière : ses ventes seulement, jour par jour (filtre de caissière ignoré) ; administrateur : toutes, avec les totaux
+        $mine = $this->adminApi('GET', '/api/gestion/sales?cashierId=' . $ben['id'], $awa['token']);
         self::assertSame([[$id], 42000], [array_column($mine['sales'], 'id'), $mine['summary']['total']]);
+        self::assertNotNull($mine['sales'][0]['reasonRequiredFrom']);
+        self::assertSame([], $this->adminApi('GET', '/api/gestion/sales?date=2020-01-01', $awa['token'])['sales']);
         $all = $this->adminApi('GET', '/api/gestion/sales', $owner);
         self::assertSame(200, $this->httpStatus(), json_encode($all));
         self::assertSame([2, 51000, 4], [$all['summary']['count'], $all['summary']['total'], $all['summary']['itemsCount']]);
@@ -196,39 +199,51 @@ final class CashSalesTest extends AdminReservationTestCase
         self::assertFalse($yesterday['sale']['clockWasWrong']);
     }
 
-    public function testACashierCancelsWithinFifteenMinutesThenOnlyTheManager(): void
+    public function testTheCashierCancelsWithAReasonAfterFifteenMinutesAndTheAdministrationOnlyReads(): void
     {
         $owner = $this->ownerToken();
         $awa = $this->cashier($owner);
         $ben = $this->cashier($owner, 'Ben Caisse', 'ben@caisse.cm');
 
+        // Dans les 15 minutes : sans motif ; un motif donné doit faire 3 caractères au moins
         $first = $this->sale($awa['token'])['sale'];
         $this->adminApi('POST', "/api/gestion/sales/{$first['id']}/cancel", $awa['token'], ['reason' => 'x']);
         self::assertSame(422, $this->httpStatus());
-        $this->adminApi('POST', "/api/gestion/sales/{$first['id']}/cancel", $ben['token'], ['reason' => 'Erreur de saisie']);
+        $this->adminApi('POST', "/api/gestion/sales/{$first['id']}/cancel", $ben['token'], []);
         self::assertSame(404, $this->httpStatus(), 'pas les ventes des autres');
-        $cancelled = $this->adminApi('POST', "/api/gestion/sales/{$first['id']}/cancel", $awa['token'], ['reason' => 'Erreur de prix']);
+        $cancelled = $this->adminApi('POST', "/api/gestion/sales/{$first['id']}/cancel", $awa['token'], []);
         self::assertSame(200, $this->httpStatus(), json_encode($cancelled));
-        self::assertSame(['Erreur de prix', 'Awa Caisse', false], [$cancelled['sale']['cancelled']['reason'], $cancelled['sale']['cancelled']['by'], $cancelled['sale']['canCancel']]);
+        self::assertSame([null, 'Awa Caisse', false, null], [$cancelled['sale']['cancelled']['reason'], $cancelled['sale']['cancelled']['by'], $cancelled['sale']['canCancel'], $cancelled['sale']['reasonRequiredFrom']]);
         $this->adminApi('POST', "/api/gestion/sales/{$first['id']}/cancel", $awa['token'], ['reason' => 'Erreur de prix']);
         self::assertSame(409, $this->httpStatus());
         self::assertSame('gestion.sale_cancelled', $this->auditRecords('gestion.sale_cancelled')[0]['event']);
+        self::assertStringContainsString('sans motif, dans les 15 minutes', (string) $this->em()->getConnection()->fetchOne("SELECT label FROM gestion_events WHERE action = 'sale.cancelled'"));
 
-        // Plus de 15 minutes après la vente : seul l'administrateur peut annuler
+        // Plus de 15 minutes après : toujours possible, motif obligatoire
         $second = $this->sale($awa['token'])['sale'];
+        $kept = $this->sale($awa['token'])['sale'];
         $this->clock->sleep(15 * 60);
+        $late = $this->adminApi('POST', "/api/gestion/sales/{$second['id']}/cancel", $awa['token'], ['reason' => '  ']);
+        self::assertSame(422, $this->httpStatus(), json_encode($late));
+        self::assertStringContainsString('Après 15 minutes', $late['details']['reason']);
         $late = $this->adminApi('POST', "/api/gestion/sales/{$second['id']}/cancel", $awa['token'], ['reason' => 'Client parti']);
-        self::assertSame([403, 'CANCEL_WINDOW_PASSED'], [$this->httpStatus(), $late['code']]);
-        $this->adminApi('POST', "/api/gestion/sales/{$second['id']}/cancel", $owner, ['reason' => 'Client parti']);
-        self::assertSame(200, $this->httpStatus());
+        self::assertSame([200, 'Client parti'], [$this->httpStatus(), $late['sale']['cancelled']['reason']]);
 
-        // Annulée sur l'appareil avant l'envoi : gardée, annulée, avec son motif
+        // L'administration consulte : elle n'annule pas
+        $this->adminApi('POST', "/api/gestion/sales/{$kept['id']}/cancel", $owner, ['reason' => 'Client parti']);
+        self::assertSame(403, $this->httpStatus());
+        $seen = array_column($this->adminApi('GET', '/api/gestion/sales', $owner)['sales'], null, 'id');
+        self::assertSame([false, null], [$seen[$kept['id']]['canCancel'], $seen[$kept['id']]['reasonRequiredFrom']]);
+
+        // Annulée sur l'appareil avant l'envoi : gardée, annulée ; motif obligatoire au-delà de 15 minutes après la vente
         $now = $this->clock->now();
-        $offline = $this->sale($awa['token'], ['soldAt' => $now->modify('-30 minutes')->format(\DATE_ATOM), 'cancelled' => ['at' => $now->modify('-25 minutes')->format(\DATE_ATOM), 'reason' => 'Doublon']]);
+        $offline = $this->sale($awa['token'], ['soldAt' => $now->modify('-30 minutes')->format(\DATE_ATOM), 'cancelled' => ['at' => $now->modify('-25 minutes')->format(\DATE_ATOM)]]);
         self::assertSame(201, $this->httpStatus(), json_encode($offline));
-        self::assertSame('Doublon', $offline['sale']['cancelled']['reason']);
-        $this->sale($awa['token'], ['soldAt' => $now->modify('-30 minutes')->format(\DATE_ATOM), 'cancelled' => ['at' => $now->format(\DATE_ATOM), 'reason' => 'Trop tard']]);
-        self::assertSame(422, $this->httpStatus(), 'annulée sur l’appareil plus de 15 minutes après');
+        self::assertNull($offline['sale']['cancelled']['reason']);
+        $this->sale($awa['token'], ['soldAt' => $now->modify('-30 minutes')->format(\DATE_ATOM), 'cancelled' => ['at' => $now->format(\DATE_ATOM)]]);
+        self::assertSame(422, $this->httpStatus(), 'annulée sur l’appareil plus de 15 minutes après, sans motif');
+        $later = $this->sale($awa['token'], ['soldAt' => $now->modify('-30 minutes')->format(\DATE_ATOM), 'cancelled' => ['at' => $now->format(\DATE_ATOM), 'reason' => 'Doublon']]);
+        self::assertSame([201, 'Doublon'], [$this->httpStatus(), $later['sale']['cancelled']['reason']]);
 
         // Déjà reçue, annulée sur l'appareil avant la réponse : l'annulation est appliquée au renvoi
         $id = $this->newId();
@@ -237,7 +252,7 @@ final class CashSalesTest extends AdminReservationTestCase
         self::assertSame([200, 'Erreur de saisie'], [$this->httpStatus(), $resent['sale']['cancelled']['reason']]);
 
         $summary = $this->adminApi('GET', '/api/gestion/sales', $owner)['summary'];
-        self::assertSame([0, 4, 0], [$summary['count'], $summary['cancelledCount'], $summary['total']]);
+        self::assertSame([1, 5, 42000], [$summary['count'], $summary['cancelledCount'], $summary['total']]);
     }
 
     public function testArticleSuggestionsComeFromPreviousSalesOfTheShop(): void

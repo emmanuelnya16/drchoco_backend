@@ -16,8 +16,8 @@ use Symfony\Component\Security\Http\Attribute\CurrentUser;
 
 /**
  * Notifications de l'application Gestion (21/12/2026) : abonnement de l'appareil (même format que
- * /api/admin/push/subscribe), réservé au gérant et au propriétaire. Ces appareils reçoivent le rappel des échéances,
- * jamais les notifications de l'administration (et inversement).
+ * /api/admin/push/subscribe), réservé aux caissières. Ces appareils reçoivent le rappel des échéances, jamais les
+ * notifications de l'administration (et inversement) ; le gérant et le propriétaire le reçoivent dans l'administration.
  */
 final class GestionPushController
 {
@@ -27,7 +27,7 @@ final class GestionPushController
     #[Route('/gestion/push/subscribe', name: 'api_gestion_push_subscribe', methods: ['POST'])]
     public function subscribe(Request $request, #[CurrentUser] Admin $admin): JsonResponse
     {
-        $this->assertManager($admin);
+        $this->assertCashier($admin);
 
         return ApiJson::noStore(['ok' => true, 'devices' => $this->subscriptions->subscribe($admin, JsonBody::object($request), PushSubscription::APP_GESTION)], 201);
     }
@@ -36,16 +36,16 @@ final class GestionPushController
     #[Route('/gestion/push/unsubscribe', name: 'api_gestion_push_unsubscribe', methods: ['POST'])]
     public function unsubscribe(Request $request, #[CurrentUser] Admin $admin): Response
     {
-        $this->assertManager($admin);
+        $this->assertCashier($admin);
         $this->subscriptions->unsubscribe($admin, JsonBody::object($request, allowEmpty: true)['endpoint'] ?? null);
 
         return new Response(null, 204, ['Cache-Control' => 'no-store, private']);
     }
 
-    private function assertManager(Admin $admin): void
+    private function assertCashier(Admin $admin): void
     {
-        if (!$admin->isSuperAdmin()) {
-            throw ApiException::forbidden('Réservé au gérant et au propriétaire.');
+        if (!$admin->isCashier()) {
+            throw ApiException::forbidden('Réservé aux caissières : l’administration a ses propres notifications.');
         }
     }
 }

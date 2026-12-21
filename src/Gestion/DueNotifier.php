@@ -14,8 +14,10 @@ use Doctrine\ORM\EntityManagerInterface;
 
 /**
  * Rappel quotidien des échéances (application Gestion, 21/12/2026) : à partir de 7 h (heure du Cameroun), une seule
- * notification par jour au gérant et au propriétaire, sur les appareils où l'application Gestion est abonnée :
- * ce qui est en retard, ce qui tombe aujourd'hui et demain, à payer aux fournisseurs et à recevoir des partenaires.
+ * notification par jour : ce qui est en retard, ce qui tombe aujourd'hui et demain, à payer aux fournisseurs et à
+ * recevoir des partenaires. Destinataires :
+ *  - les caissières, qui paient et encaissent, sur les appareils où l'application Gestion est abonnée ;
+ *  - le gérant et le propriétaire, qui suivent, dans les notifications de l'administration (« Gestion de la boutique »).
  *
  * La tâche planifiée peut tourner toutes les heures : avant 7 h, ou une fois le rappel du jour envoyé, elle ne fait
  * rien. L'envoi est noté dans l'historique de la Gestion (c'est aussi ce qui évite un second envoi le même jour).
@@ -25,6 +27,9 @@ final class DueNotifier
 {
     public const SEND_FROM_HOUR = 7;
     public const ACTION = 'dues.notified';
+    /** Type de la notification de l'administration (src/pwa/pushPayload.ts du site). */
+    public const ADMIN_PUSH_TYPE = 'gestion_dues';
+    public const ADMIN_URL = '/admin/gestion';
     private const TTL = 43200;
 
     public function __construct(
@@ -39,7 +44,7 @@ final class DueNotifier
     ) {}
 
     /**
-     * @return array{status: 'too-early'|'already-sent'|'nothing'|'sent', today: string, title?: string, body?: string, devices?: int, recipients?: int, reminders: array{ready: int, sent: int, enabled: bool}}
+     * @return array{status: 'too-early'|'already-sent'|'nothing'|'sent', today: string, title?: string, body?: string, devices?: int, recipients?: int, cashierDevices?: int, adminDevices?: int, reminders: array{ready: int, sent: int, enabled: bool}}
      */
     public function run(bool $force = false, bool $dryRun = false): array
     {
@@ -89,13 +94,23 @@ final class DueNotifier
         }
         $title = $buckets['today'] !== [] ? 'Échéances d’aujourd’hui' : ($buckets['overdue'] !== [] ? 'Échéances en retard' : 'Échéances de demain');
         $body = mb_substr(implode(' ', $sentences), 0, 230);
-        $recipients = array_map(static fn (Admin $admin) => (int) $admin->getId(), $this->admins->findBy(['role' => [Admin::ROLE_OWNER, Admin::ROLE_MANAGER], 'isActive' => true]));
-        $result = ['status' => 'sent', 'title' => $title, 'body' => $body, 'recipients' => \count($recipients)] + $result;
+        $ids = static fn (array $admins) => array_map(static fn (Admin $admin) => (int) $admin->getId(), $admins);
+        $cashiers = $ids($this->admins->findBy(['role' => Admin::ROLE_CASHIER, 'isActive' => true]));
+        $managers = $ids($this->admins->findBy(['role' => [Admin::ROLE_OWNER, Admin::ROLE_MANAGER], 'isActive' => true]));
+        $result = ['status' => 'sent', 'title' => $title, 'body' => $body, 'recipients' => \count($cashiers) + \count($managers)] + $result;
         if ($dryRun) {
-            return ['devices' => $this->push->countGestion($recipients)] + $result;
+            $cashierDevices = $this->push->countGestion($cashiers);
+            $adminDevices = $this->push->countAdmins($managers);
+
+            return ['devices' => $cashierDevices + $adminDevices, 'cashierDevices' => $cashierDevices, 'adminDevices' => $adminDevices] + $result;
         }
 
-        $devices = $this->push->toGestion($recipients, new PushMessage('gestion.dues', $title, $body, '/gestion/', tag: 'gestion-echeances', ttl: self::TTL));
+        // La caissière arrive sur la liste qui demande d'agir (à payer d'abord), l'administration sur « Gestion de la boutique »
+        $due = array_merge($buckets['today'], $buckets['overdue'], $buckets['tomorrow']);
+        $pays = array_filter($due, static fn (array $item) => $item['contact']->getKind() === GestionContact::KIND_SUPPLIER) !== [];
+        $cashierDevices = $this->push->toGestion($cashiers, new PushMessage('gestion.dues', $title, $body, $pays ? '/gestion/fournisseurs' : '/gestion/partenaires', tag: 'gestion-echeances', ttl: self::TTL));
+        $adminDevices = $this->push->toAdmins($managers, new PushMessage(self::ADMIN_PUSH_TYPE, $title, $body, self::ADMIN_URL, tag: 'gestion-echeances', ttl: self::TTL));
+        $devices = $cashierDevices + $adminDevices;
         foreach ($reminders as ['contact' => $contact, 'dues' => $dues]) {
             if ($this->reminders->remind($contact, $dues)) {
                 ++$result['reminders']['sent'];
@@ -108,7 +123,7 @@ final class DueNotifier
         ));
         $this->em->flush();
 
-        return ['devices' => $devices] + $result;
+        return ['devices' => $devices, 'cashierDevices' => $cashierDevices, 'adminDevices' => $adminDevices] + $result;
     }
 
     /**

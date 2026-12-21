@@ -13,14 +13,15 @@ use Symfony\Component\Console\Style\SymfonyStyle;
 use Symfony\Component\Lock\LockFactory;
 
 /**
- * Tâche planifiée (cPanel, toutes les heures) : rappel des échéances des fournisseurs et des boutiques partenaires au
- * gérant et au propriétaire, sur l'application Gestion. Un seul envoi par jour, à partir de 7 h (heure du Cameroun).
+ * Tâche planifiée (cPanel, toutes les heures) : rappel des échéances des fournisseurs et des boutiques partenaires aux
+ * caissières (application Gestion), au gérant et au propriétaire (administration). Un seul envoi par jour, à partir de
+ * 7 h (heure du Cameroun).
  *
  *     php bin/console app:gestion:echeances            # passage normal
  *     php bin/console app:gestion:echeances --dry-run  # montre le message, n'envoie rien
  *     php bin/console app:gestion:echeances --force    # renvoie même avant 7 h ou si c'est déjà fait aujourd'hui
  */
-#[AsCommand(name: 'app:gestion:echeances', description: 'Rappelle chaque jour au gérant et au propriétaire les échéances des fournisseurs et partenaires (application Gestion).')]
+#[AsCommand(name: 'app:gestion:echeances', description: 'Rappelle chaque jour aux caissières, au gérant et au propriétaire les échéances des fournisseurs et partenaires (application Gestion).')]
 final class GestionDuesCommand extends Command
 {
     public function __construct(
@@ -63,12 +64,14 @@ final class GestionDuesCommand extends Command
             'already-sent' => $io->note(sprintf('Le rappel du %s est déjà parti.', $result['today'])),
             'nothing'      => $io->success('Aucune échéance en retard, aujourd’hui ni demain.' . $remindersNote),
             default        => $io->success(sprintf(
-                '%s%s — %s (%d destinataire(s), %d appareil(s)%s).%s',
+                '%s%s — %s (%d destinataire(s), %d appareil(s) : %d caisse, %d administration%s).%s',
                 $dryRun ? '[essai, rien envoyé] ' : '',
                 $result['title'] ?? '',
                 $result['body'] ?? '',
                 $result['recipients'] ?? 0,
                 $result['devices'] ?? 0,
+                $result['cashierDevices'] ?? 0,
+                $result['adminDevices'] ?? 0,
                 !$dryRun && ($result['devices'] ?? 0) > 0 ? sprintf(', %d notification(s) envoyée(s)', $this->push->sendDue(200, 40.0)['sent']) : '',
                 $remindersNote,
             )),

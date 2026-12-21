@@ -4,12 +4,18 @@ namespace App\Gestion;
 
 use App\Entity\GestionContact;
 use App\Entity\GestionSale;
+use App\Entity\Reservation;
 use App\Repository\GestionContactRepository;
 use Doctrine\DBAL\Connection;
 
 /**
- * Rapports de l'application Gestion (21/12/2026) : ventes de la caisse et mouvements des fournisseurs et des boutiques
- * partenaires sur une période civile (jour, semaine lundi → dimanche, mois, trimestre, année), à l'heure du Cameroun.
+ * Rapports de l'application Gestion (21/12/2026) : ventes de la caisse, ventes du site (pour lire boutique, site et
+ * total côte à côte) et mouvements des fournisseurs et des boutiques partenaires sur une période civile (jour, semaine
+ * lundi → dimanche, mois, trimestre, année), à l'heure du Cameroun.
+ *
+ * Ventes du site : même règle que le tableau de bord de l'administration (App\Admin\SalesFigures) : réservation au
+ * paiement validé (`paid_at` dans la période) et toujours dans un statut payé ; montant = Σ prix × quantité des articles,
+ * frais de livraison exclus ; ville = boutique de la réservation.
  *
  * Les totaux sont calculés par la base (une année de ventes ne se charge pas en mémoire). Le Cameroun n'a pas d'heure
  * d'été : l'heure locale est l'heure UTC décalée du même nombre de minutes toute l'année.
@@ -33,14 +39,16 @@ final class GestionReport
         $next = GestionPeriod::of($period->kind, $period->to->setTimezone(new \DateTimeZone(GestionPeriod::TIMEZONE)));
 
         return [
-            'period'        => self::describe($period) + ['current' => $period->startDate <= $today && $today <= $period->endDate()],
-            'previous'      => self::describe($previous),
-            'next'          => $next->startDate <= $today ? self::describe($next) : null,
-            'today'         => $today,
-            'city'          => $city,
-            'sales'         => $this->sales($period, $city),
-            'previousSales' => $this->salesTotals($previous, $city),
-            'contacts'      => $this->contactsReport($period),
+            'period'         => self::describe($period) + ['current' => $period->startDate <= $today && $today <= $period->endDate()],
+            'previous'       => self::describe($previous),
+            'next'           => $next->startDate <= $today ? self::describe($next) : null,
+            'today'          => $today,
+            'city'           => $city,
+            'sales'          => $this->sales($period, $city),
+            'previousSales'  => $this->salesTotals($previous, $city),
+            'online'         => $this->online($period, $city, true),
+            'previousOnline' => $this->online($previous, $city, false),
+            'contacts'       => $this->contactsReport($period),
         ];
     }
 
@@ -137,15 +145,41 @@ final class GestionReport
      */
     private function series(GestionPeriod $period, string $where, array $params): array
     {
-        $local = sprintf('DATE_ADD(s.sold_at, INTERVAL %d MINUTE)', self::offsetMinutes($period->from));
-        [$bucket, $step, $format] = match ($period->kind) {
-            'day'     => ["LPAD(HOUR($local), 2, '0')", '+1 hour', 'H'],
-            'week', 'month' => ["DATE_FORMAT($local, '%Y-%m-%d')", '+1 day', 'Y-m-d'],
-            'quarter' => ["DATE_FORMAT(DATE_SUB(DATE($local), INTERVAL WEEKDAY($local) DAY), '%Y-%m-%d')", '+7 days', 'Y-m-d'],
-            default   => ["DATE_FORMAT($local, '%Y-%m')", '+1 month', 'Y-m'],
+        $bucket = self::bucket($period, 's.sold_at');
+
+        return self::fill($period, $this->db->fetchAllAssociative("SELECT $bucket AS k, COUNT(*) AS n, SUM(s.total) AS t FROM gestion_sales s WHERE $where AND s.cancelled_at IS NULL GROUP BY k", $params));
+    }
+
+    /** Tranche (SQL) d'une date UTC : heure, jour, semaine du lundi ou mois, à l'heure du Cameroun. */
+    private static function bucket(GestionPeriod $period, string $column): string
+    {
+        $local = sprintf('DATE_ADD(%s, INTERVAL %d MINUTE)', $column, self::offsetMinutes($period->from));
+
+        return match ($period->kind) {
+            'day'           => "LPAD(HOUR($local), 2, '0')",
+            'week', 'month' => "DATE_FORMAT($local, '%Y-%m-%d')",
+            'quarter'       => "DATE_FORMAT(DATE_SUB(DATE($local), INTERVAL WEEKDAY($local) DAY), '%Y-%m-%d')",
+            default         => "DATE_FORMAT($local, '%Y-%m')",
+        };
+    }
+
+    /**
+     * Toutes les tranches de la période, les vides à zéro.
+     *
+     * @param list<array<string, mixed>> $rows lignes { k, n, t }
+     *
+     * @return list<array{key: string, count: int, total: int}>
+     */
+    private static function fill(GestionPeriod $period, array $rows): array
+    {
+        [$step, $format] = match ($period->kind) {
+            'day'           => ['+1 hour', 'H'],
+            'week', 'month' => ['+1 day', 'Y-m-d'],
+            'quarter'       => ['+7 days', 'Y-m-d'],
+            default         => ['+1 month', 'Y-m'],
         };
         $found = [];
-        foreach ($this->db->fetchAllAssociative("SELECT $bucket AS k, COUNT(*) AS n, SUM(s.total) AS t FROM gestion_sales s WHERE $where AND s.cancelled_at IS NULL GROUP BY k", $params) as $row) {
+        foreach ($rows as $row) {
             $found[(string) $row['k']] = ['count' => (int) $row['n'], 'total' => (int) $row['t']];
         }
 
@@ -164,6 +198,38 @@ final class GestionReport
         }
 
         return $series;
+    }
+
+    // ── Ventes du site ───────────────────────────────────────────────────────
+
+    /**
+     * @return array{count: int, total: int, itemsCount?: int, byCity?: list<array{city: string, count: int, total: int}>, series?: list<array{key: string, count: int, total: int}>}
+     */
+    private function online(GestionPeriod $period, ?string $city, bool $detail): array
+    {
+        $paid = implode(', ', array_map(fn (string $status) => $this->db->quote($status), Reservation::PAID_STATUSES));
+        $where = "r.paid_at >= ? AND r.paid_at < ? AND r.status IN ($paid)";
+        $params = [$period->from->format('Y-m-d H:i:s'), $period->to->format('Y-m-d H:i:s')];
+        if ($city !== null) {
+            $where .= ' AND r.shop_city = ?';
+            $params[] = $city;
+        }
+        $from = 'FROM reservations r INNER JOIN reservation_items i ON i.reservation_id = r.id';
+        $row = $this->db->fetchAssociative("SELECT COUNT(DISTINCT r.id) AS n, COALESCE(SUM(i.unit_price * i.quantity), 0) AS t, COALESCE(SUM(i.quantity), 0) AS q $from WHERE $where", $params) ?: [];
+        $result = ['count' => (int) ($row['n'] ?? 0), 'total' => (int) ($row['t'] ?? 0)];
+        if (!$detail) {
+            return $result;
+        }
+        $bucket = self::bucket($period, 'r.paid_at');
+
+        return $result + [
+            'itemsCount' => (int) ($row['q'] ?? 0),
+            'byCity'     => array_map(static fn (array $r): array => ['city' => (string) $r['shop_city'], 'count' => (int) $r['n'], 'total' => (int) $r['t']], $this->db->fetchAllAssociative(
+                "SELECT r.shop_city, COUNT(DISTINCT r.id) AS n, SUM(i.unit_price * i.quantity) AS t $from WHERE $where GROUP BY r.shop_city ORDER BY t DESC",
+                $params,
+            )),
+            'series' => self::fill($period, $this->db->fetchAllAssociative("SELECT $bucket AS k, COUNT(DISTINCT r.id) AS n, SUM(i.unit_price * i.quantity) AS t $from WHERE $where GROUP BY k", $params)),
+        ];
     }
 
     /** @return array{0: string, 1: list<string>} */

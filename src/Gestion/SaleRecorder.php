@@ -28,11 +28,13 @@ use Psr\Clock\ClockInterface;
  *  - une vente annulée sur l'appareil avant son envoi arrive avec `cancelled` { at, reason } : elle est gardée,
  *    annulée, avec son motif (rien ne disparaît sans trace).
  *
- * Annulation, avec un motif (3 à 200 caractères) : la caissière, pour ses propres ventes, dans les 15 minutes ; un super
- * admin, à tout moment. Une vente n'est jamais effacée.
+ * Annulation : la caissière, pour ses propres ventes, à tout moment ; motif (3 à 200 caractères) facultatif dans les
+ * 15 minutes qui suivent la vente, obligatoire ensuite. L'administration consulte seulement : elle n'annule pas.
+ * Une vente n'est jamais effacée ; chaque annulation est notée dans l'historique.
  */
 final class SaleRecorder
 {
+    /** Minutes après la vente pendant lesquelles une annulation se fait sans motif. */
     public const CANCEL_WINDOW_MINUTES = 15;
     public const MAX_LINES = 50;
     public const MAX_QUANTITY = 999;
@@ -130,14 +132,14 @@ final class SaleRecorder
         if ($sale->isCancelled()) {
             return false;
         }
-        if ($actor->isSuperAdmin()) {
-            return true;
-        }
-        $now ??= $this->now();
 
-        return $actor->isCashier()
-            && $sale->getCashier()?->getId() === $actor->getId()
-            && $now <= $sale->getSoldAt()->modify(sprintf('+%d minutes', self::CANCEL_WINDOW_MINUTES));
+        return $actor->isCashier() && $sale->getCashier()?->getId() === $actor->getId();
+    }
+
+    /** Heure à partir de laquelle un motif est obligatoire pour annuler cette vente. */
+    public static function reasonRequiredFrom(GestionSale $sale): \DateTimeImmutable
+    {
+        return $sale->getSoldAt()->modify(sprintf('+%d minutes', self::CANCEL_WINDOW_MINUTES));
     }
 
     public function cancel(Admin $actor, GestionSale $sale, mixed $rawReason): GestionSale
@@ -146,13 +148,18 @@ final class SaleRecorder
             throw new ApiException(409, 'SALE_ALREADY_CANCELLED', 'Cette vente est déjà annulée.');
         }
         if (!$this->canCancel($actor, $sale)) {
-            throw new ApiException(403, 'CANCEL_WINDOW_PASSED', sprintf('Une vente ne s’annule à la caisse que dans les %d minutes. Demandez au gérant de l’annuler.', self::CANCEL_WINDOW_MINUTES));
+            throw ApiException::forbidden('C’est la caissière qui annule ses ventes : l’administration consulte seulement.');
         }
-        $reason = $this->reason($rawReason);
-        if ($reason === null) {
-            throw ApiException::validation(['reason' => 'Indiquez le motif de l’annulation (3 à 200 caractères).'], 'Indiquez le motif de l’annulation (3 à 200 caractères).');
+        $now = $this->now();
+        $required = $now > self::reasonRequiredFrom($sale);
+        $reason = $this->optionalReason($rawReason, $required);
+        if ($reason === false) {
+            $message = $required
+                ? sprintf('Après %d minutes, indiquez le motif de l’annulation (3 à 200 caractères).', self::CANCEL_WINDOW_MINUTES)
+                : 'Le motif doit faire 3 à 200 caractères.';
+            throw ApiException::validation(['reason' => $message], $message);
         }
-        $sale->cancel($actor, $reason, $this->now());
+        $sale->cancel($actor, $reason, $now);
         $this->journalCancel($actor, $sale);
         $this->em->flush();
         $this->audit->record('gestion.sale_cancelled', $actor, ['sale' => $sale->getId(), 'total' => $sale->getTotal()]);
@@ -166,7 +173,8 @@ final class SaleRecorder
     private function journalCancel(Admin $actor, GestionSale $sale): void
     {
         $time = $sale->getSoldAt()->setTimezone(new \DateTimeZone(GestionPeriod::TIMEZONE))->format('d/m H:i');
-        $this->journal->record($actor, 'sale.cancelled', sprintf('Vente de %s annulée (%s, %s, %s) — motif : %s', GestionJournal::fcfa($sale->getTotal()), $time, $sale->getCashierName(), $sale->getShopCity(), (string) $sale->getCancelReason()), null, $sale->getTotal());
+        $reason = $sale->getCancelReason();
+        $this->journal->record($actor, 'sale.cancelled', sprintf('Vente de %s annulée (%s, %s, %s)', GestionJournal::fcfa($sale->getTotal()), $time, $sale->getCashierName(), $sale->getShopCity()) . ($reason !== null ? ' — motif : ' . $reason : ' — sans motif, dans les ' . self::CANCEL_WINDOW_MINUTES . ' minutes'), null, $sale->getTotal());
     }
 
     /**
@@ -272,26 +280,39 @@ final class SaleRecorder
     /**
      * @param array<string, string> $errors
      *
-     * @return array{reason: string}|null
+     * @return array{reason: ?string}|null
      */
     private function offlineCancellation(mixed $raw, \DateTimeImmutable $deviceSoldAt, array &$errors): ?array
     {
         $at = \is_array($raw) ? self::date($raw['at'] ?? null) : null;
-        $reason = \is_array($raw) ? $this->reason($raw['reason'] ?? null) : null;
-        if ($at === null || $reason === null) {
-            $errors['cancelled'] = 'Annulation invalide : motif de 3 à 200 caractères.';
+        if ($at === null || $at < $deviceSoldAt->modify('-1 minute')) {
+            $errors['cancelled'] = 'Annulation invalide : heure d’annulation manquante ou avant la vente.';
 
             return null;
         }
-        // Délai compté avec l'horloge de l'appareil (vente et annulation faites hors connexion), une minute de marge
-        $limit = $deviceSoldAt->modify(sprintf('+%d minutes', self::CANCEL_WINDOW_MINUTES + 1));
-        if ($at < $deviceSoldAt->modify('-1 minute') || $at > $limit) {
-            $errors['cancelled'] = sprintf('Une vente ne s’annule à la caisse que dans les %d minutes.', self::CANCEL_WINDOW_MINUTES);
+        // Délai du motif compté avec l'horloge de l'appareil (vente et annulation faites hors connexion), une minute de marge
+        $reason = $this->optionalReason($raw['reason'] ?? null, $at > $deviceSoldAt->modify(sprintf('+%d minutes', self::CANCEL_WINDOW_MINUTES + 1)));
+        if ($reason === false) {
+            $errors['cancelled'] = sprintf('Annulation invalide : après %d minutes, motif de 3 à 200 caractères.', self::CANCEL_WINDOW_MINUTES);
 
             return null;
         }
 
         return ['reason' => $reason];
+    }
+
+    /**
+     * Motif d'une annulation : null s'il est absent et pas obligatoire ; false s'il manque (obligatoire) ou s'il est
+     * donné mais invalide (moins de 3 ou plus de 200 caractères).
+     */
+    private function optionalReason(mixed $raw, bool $required): string|false|null
+    {
+        $clean = TextInput::clean($raw);
+        if ($clean === null || $clean === '') {
+            return $required ? false : null;
+        }
+
+        return $this->reason($raw) ?? false;
     }
 
     private function reason(mixed $raw): ?string

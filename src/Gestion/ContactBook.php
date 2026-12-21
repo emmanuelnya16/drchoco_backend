@@ -18,7 +18,7 @@ use Psr\Clock\ClockInterface;
 
 /**
  * Fournisseurs et boutiques partenaires (application Gestion, 21/12/2026) : fiches, marchandises avec leurs échéances,
- * versements, annulations. Réservé au gérant et au propriétaire.
+ * versements, annulations. Enregistré par la caissière ; l’administration consulte.
  *
  * Contrôles :
  *  - fiche : nom (2 à 120 caractères), téléphone et e-mail facultatifs (un fournisseur peut être à l'étranger : tout

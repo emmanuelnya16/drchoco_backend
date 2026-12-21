@@ -256,7 +256,8 @@ Demande du client : une application de gestion de la boutique, installable, à `
 - [x] **G3 — Tableau de bord, rapports, historique** (af787cd) : jour, semaine, mois, trimestre et année du calendrier, par ville et par caissière, articles les plus vendus, comparaison avec la période précédente
 - [x] **G4 — Rappel des échéances** (ee691e5) : notification chaque matin à partir de 7 h au gérant et au propriétaire ; rappel aux fournisseurs et partenaires prêt à brancher (e-mail, SMS ou WhatsApp), rien n’est envoyé pour l’instant
 - [x] 21 routes `/api/gestion/…`, 3 migrations, 1 tâche planifiée (`app:gestion:echeances`, toutes les heures) ; serveur : 449 tests ; front : 823 tests ; essais de bout en bout sur la vraie API : G2 20/20, G3 24/24, G4 29/29
-- [ ] À faire à la mise en ligne : fichiers et migrations, tâche planifiée, première caissière ; essai sur un vrai iPhone ou iPad (installation, notifications)
+- [x] **Partage des rôles** (21/12/2026, à la demande du client) : une seule administration. La caissière enregistre tout dans l’application Gestion ; le gérant et le propriétaire consultent dans l’administration (« Gestion de la boutique » : vue d’ensemble, ventes, rapports boutique / site / total, fournisseurs, partenaires, historique) et y créent les caissières (« Caissières »). Annulation d’une vente : motif facultatif dans les 15 minutes, obligatoire ensuite. Rappel des échéances à la caissière et à l’administration. Aucune migration ; serveur : 451 tests ; front : 828 tests ; essai de bout en bout sur la vraie API : 34/34
+- [ ] À faire à la mise en ligne : fichiers et migrations, tâche planifiée, première caissière (depuis l’administration) ; essai sur un vrai iPhone ou iPad (installation, notifications)
 - [ ] Plus tard, si le client le demande : lien avec le catalogue en ligne et son stock, envoi réel des rappels aux fournisseurs, reçu, clôture de caisse, export
 
 ## Décisions prises
@@ -284,6 +285,7 @@ Demande du client : une application de gestion de la boutique, installable, à `
 | 2026-12-10 | QR code de paiement dessiné par l’application, avec le montant | L’image des réglages ne sert plus qu’à un opérateur sans code USSD ; étape « Depuis un autre téléphone » mise à jour par migration |
 | 2026-12-10 | 6 derniers caractères du numéro de transaction, facultatifs | Doublon signalé en comparant la fin ; deux numéros entiers sont toujours comparés en entier |
 | 2026-12-10 | 1 MALOW = 1 FCFA (2 FCFA avant) ; 1 000 MALOWS offerts à l’inscription = 1 000 FCFA | Soldes existants laissés tels quels (comptes d’essai seulement, décision du propriétaire) ; nombre de MALOWS des autres bonus inchangé ; migration de textes seulement |
+| 2026-12-21 | Qui enregistre dans la Gestion ? | La caissière seulement (ventes, fournisseurs, partenaires, versements) ; le gérant et le propriétaire consultent dans l’administration, où ils créent les caissières. Une seule administration ; fiches partagées entre les villes tant qu’il n’y a qu’une caissière à Yaoundé |
 
 ## Points ouverts (à décider)
 

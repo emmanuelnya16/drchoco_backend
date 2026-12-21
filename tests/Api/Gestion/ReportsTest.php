@@ -7,7 +7,8 @@ use App\Tests\AdminReservationTestCase;
 
 /**
  * Application Gestion, phase 3 (21/12/2026) : rapports par période civile à l'heure du Cameroun (jour, semaine du lundi
- * au dimanche, mois, trimestre, année), par boutique, et historique des actions par pages.
+ * au dimanche, mois, trimestre, année), par boutique, ventes du site à côté de celles de la caisse, et historique des
+ * actions par pages. Consultés par l'administration ; la caissière enregistre.
  */
 final class ReportsTest extends AdminReservationTestCase
 {
@@ -58,7 +59,8 @@ final class ReportsTest extends AdminReservationTestCase
         return $data;
     }
 
-    private function seed(string $owner): void
+    /** @return string jeton de la caissière de Yaoundé */
+    private function seed(string $owner): string
     {
         $yaounde = $this->cashier($owner, 'awa@caisse.cm', 'Yaoundé');
         $douala = $this->cashier($owner, 'ben@caisse.cm', 'Douala');
@@ -68,12 +70,14 @@ final class ReportsTest extends AdminReservationTestCase
         $this->sale($douala['token'], '2026-12-15 11:00', 'mtn', [['Chemise lin blanche', 1, 15_000]]);
         $this->sale($yaounde['token'], '2026-12-16 08:15', 'orange', [['robe fille 6 ans', 2, 7_500]]);
         $cancelled = $this->sale($yaounde['token'], '2026-12-16 09:50', 'cash', [['Sac à main', 1, 10_000]]);
-        $this->adminApi('POST', "/api/gestion/sales/$cancelled/cancel", $owner, ['reason' => 'Erreur de saisie']);
+        $this->adminApi('POST', "/api/gestion/sales/$cancelled/cancel", $yaounde['token'], ['reason' => 'Erreur de saisie']);
         self::assertSame(200, $this->httpStatus());
         // Dimanche 13 décembre 23 h 30 au Cameroun : semaine précédente
         $this->sale($yaounde['token'], '2026-12-13 23:30', 'cash', [['Babouches cuir', 1, 12_000]]);
         // Novembre
         $this->sale($yaounde['token'], '2026-11-20 15:00', 'orange', [['Chemise lin blanche', 1, 15_000]]);
+
+        return $yaounde['token'];
     }
 
     public function testWeekReportInCameroonTimeWithBreakdownsAndComparison(): void
@@ -147,13 +151,14 @@ final class ReportsTest extends AdminReservationTestCase
     public function testSuppliersAndPartnersInThePeriod(): void
     {
         $owner = $this->ownerToken();
-        $supplier = $this->adminApi('POST', '/api/gestion/contacts', $owner, ['kind' => 'supplier', 'name' => 'Ets Kamga Import'])['contact']['id'];
-        $partner = $this->adminApi('POST', '/api/gestion/contacts', $owner, ['kind' => 'partner', 'name' => 'Boutique Mama Ngono'])['contact']['id'];
-        $this->adminApi('POST', "/api/gestion/contacts/$supplier/debts", $owner, ['label' => 'Conteneur', 'amount' => 300_000, 'takenOn' => '2026-12-10', 'installments' => [['dueOn' => '2026-12-12', 'amount' => 300_000]]]);
+        $writer = $this->cashier($owner, 'awa@caisse.cm', 'Yaoundé')['token'];
+        $supplier = $this->adminApi('POST', '/api/gestion/contacts', $writer, ['kind' => 'supplier', 'name' => 'Ets Kamga Import'])['contact']['id'];
+        $partner = $this->adminApi('POST', '/api/gestion/contacts', $writer, ['kind' => 'partner', 'name' => 'Boutique Mama Ngono'])['contact']['id'];
+        $this->adminApi('POST', "/api/gestion/contacts/$supplier/debts", $writer, ['label' => 'Conteneur', 'amount' => 300_000, 'takenOn' => '2026-12-10', 'installments' => [['dueOn' => '2026-12-12', 'amount' => 300_000]]]);
         self::assertSame(201, $this->httpStatus());
-        $this->adminApi('POST', "/api/gestion/contacts/$supplier/payments", $owner, ['amount' => 100_000, 'paidOn' => '2026-12-15', 'method' => 'cash']);
-        $this->adminApi('POST', "/api/gestion/contacts/$partner/debts", $owner, ['label' => '20 robes', 'amount' => 50_000, 'takenOn' => '2026-12-01', 'installments' => [['dueOn' => '2026-12-31', 'amount' => 50_000]]]);
-        $this->adminApi('POST', "/api/gestion/contacts/$partner/payments", $owner, ['amount' => 20_000, 'paidOn' => '2026-12-02', 'method' => 'orange']);
+        $this->adminApi('POST', "/api/gestion/contacts/$supplier/payments", $writer, ['amount' => 100_000, 'paidOn' => '2026-12-15', 'method' => 'cash']);
+        $this->adminApi('POST', "/api/gestion/contacts/$partner/debts", $writer, ['label' => '20 robes', 'amount' => 50_000, 'takenOn' => '2026-12-01', 'installments' => [['dueOn' => '2026-12-31', 'amount' => 50_000]]]);
+        $this->adminApi('POST', "/api/gestion/contacts/$partner/payments", $writer, ['amount' => 20_000, 'paidOn' => '2026-12-02', 'method' => 'orange']);
         self::assertSame(201, $this->httpStatus());
 
         $week = $this->report($owner, 'period=week')['contacts'];
@@ -172,8 +177,9 @@ final class ReportsTest extends AdminReservationTestCase
     public function testHistoryPagesAndFilters(): void
     {
         $owner = $this->ownerToken();
-        $this->seed($owner);
-        $this->adminApi('POST', '/api/gestion/contacts', $owner, ['kind' => 'supplier', 'name' => 'Ets Kamga Import']);
+        $cashier = $this->seed($owner);
+        $this->adminApi('POST', '/api/gestion/contacts', $cashier, ['kind' => 'supplier', 'name' => 'Ets Kamga Import']);
+        self::assertSame(201, $this->httpStatus());
 
         $all = $this->adminApi('GET', '/api/gestion/events?limit=2', $owner);
         self::assertSame(200, $this->httpStatus());
@@ -193,6 +199,34 @@ final class ReportsTest extends AdminReservationTestCase
 
         $this->adminApi('GET', '/api/gestion/events?type=x', $owner);
         self::assertSame(422, $this->httpStatus());
+    }
+
+    public function testOnlineSalesSitNextToTheShopSales(): void
+    {
+        $owner = $this->ownerToken();
+        $this->seed($owner);
+        $client = $this->loginNamed();
+        $paid = $this->reserve($client, $this->pickup(self::YDE_VARIANT, 2))['ref'];
+        $this->uploadProof($client, $paid, $this->file(self::pngWithText('Comment', 'preuve ' . $paid)), ['operator' => 'orange', 'payerPhone' => '670000002']);
+        self::assertSame(201, $this->httpStatus());
+        $this->adminApi('POST', "/api/admin/reservations/$paid/validate-payment", $owner, []);
+        self::assertSame(200, $this->httpStatus());
+        // Réservée, pas encore payée : ne compte pas
+        $this->reserve($this->loginNamed('+237690000077', 'Awa'), $this->pickup(self::YDE_VARIANT, 1));
+        $amount = (int) $this->em()->getConnection()->fetchOne('SELECT SUM(i.unit_price * i.quantity) FROM reservation_items i INNER JOIN reservations r ON r.id = i.reservation_id WHERE r.ref = ?', [$paid]);
+        self::assertGreaterThan(0, $amount);
+
+        $week = $this->report($owner, 'period=week');
+        self::assertSame([1, $amount, 2], [$week['online']['count'], $week['online']['total'], $week['online']['itemsCount']]);
+        self::assertSame([['city' => 'Yaoundé', 'count' => 1, 'total' => $amount]], $week['online']['byCity']);
+        self::assertSame($amount, array_column($week['online']['series'], 'total', 'key')['2026-12-16']);
+        self::assertSame(['count' => 0, 'total' => 0], $week['previousOnline']);
+        self::assertSame(79_500, $week['sales']['total'], 'la caisse ne change pas');
+
+        // Par boutique ; le jour suivant, rien
+        self::assertSame(0, $this->report($owner, 'period=week&city=Douala')['online']['total']);
+        self::assertSame($amount, $this->report($owner, 'period=day&city=' . urlencode('Yaoundé'))['online']['total']);
+        self::assertSame(['count' => 1, 'total' => $amount], $this->report($owner, 'period=week&date=2026-12-21')['previousOnline']);
     }
 
     public function testValidationAndAccess(): void
