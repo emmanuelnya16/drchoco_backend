@@ -13,7 +13,7 @@ use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Component\RateLimiter\RateLimiterFactoryInterface;
 
 /**
- * Limite de débit des écritures d'un compte de l'équipe : 120 par minute (un jeton volé, ou une boucle, ne remplit pas
+ * Limite de débit des écritures d'un compte de l'équipe (administration et application Gestion) : 120 par minute (un jeton volé, ou une boucle, ne remplit pas
  * la boutique). Exécuté après le pare-feu : le compte est déjà identifié par son JWT.
  */
 #[AsEventListener(event: KernelEvents::REQUEST, priority: 4)]
@@ -30,7 +30,7 @@ final class AdminWriteRateLimitSubscriber
         $request = $event->getRequest();
         if (!$event->isMainRequest()
             || \in_array($request->getMethod(), ['GET', 'HEAD', 'OPTIONS'], true)
-            || !str_starts_with(RequestPath::of($request), '/api/admin/')) {
+            || preg_match('#^/api/(admin|gestion)/#', RequestPath::of($request)) !== 1) {
             return;
         }
 

@@ -5,6 +5,7 @@ namespace App\Service\Auth;
 use App\Entity\Admin;
 use App\Entity\RefreshToken;
 use App\Entity\User;
+use App\Gestion\CashierShift;
 use App\Repository\AdminRepository;
 use App\Repository\RefreshTokenRepository;
 use App\Repository\UserRepository;
@@ -66,10 +67,17 @@ class RefreshTokenService
         return $this->createSession(RefreshToken::TYPE_USER, (int) $user->getId(), $request);
     }
 
-    /** @return array{refreshToken: RefreshToken, cookie: Cookie} */
+    /**
+     * Session de l'équipe : 12 h au plus ; une caissière (application Gestion, 21/12/2026) garde la sienne jusqu'à 4 h du
+     * matin (App\Gestion\CashierShift), pour ne se connecter qu'une fois par jour, en arrivant.
+     *
+     * @return array{refreshToken: RefreshToken, cookie: Cookie}
+     */
     public function createForAdmin(Admin $admin, Request $request): array
     {
-        return $this->createSession(RefreshToken::TYPE_ADMIN, (int) $admin->getId(), $request);
+        $sessionEnd = $admin->isCashier() ? CashierShift::sessionEnd($this->now()) : null;
+
+        return $this->createSession(RefreshToken::TYPE_ADMIN, (int) $admin->getId(), $request, $sessionEnd);
     }
 
     // ── Rotation (POST /auth/refresh et POST /admin/auth/refresh) ────────
@@ -136,11 +144,11 @@ class RefreshTokenService
     // ── Interne ───────────────────────────────────────────────────────────
 
     /** @return array{refreshToken: RefreshToken, cookie: Cookie} */
-    private function createSession(string $type, int $userId, Request $request): array
+    private function createSession(string $type, int $userId, Request $request, ?\DateTimeImmutable $adminSessionEnd = null): array
     {
         $now = $this->now();
         $sessionEnd = $type === RefreshToken::TYPE_ADMIN
-            ? $now->modify(sprintf('+%d hours', $this->adminSessionHours))
+            ? ($adminSessionEnd ?? $now->modify(sprintf('+%d hours', $this->adminSessionHours)))
             : null;
 
         ['token' => $token, 'plain' => $plain] = $this->newToken(

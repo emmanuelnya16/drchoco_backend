@@ -27,8 +27,10 @@ class Admin implements UserInterface, PasswordAuthenticatedUserInterface
     public const ROLE_SELLER  = 'seller';
     /** Livreur (01/12/2026) : livraisons à domicile de sa ville, dans son propre espace ; aucun accès à l'administration. */
     public const ROLE_COURIER = 'courier';
+    /** Caissière (21/12/2026) : ventes de la boutique de sa ville, dans l'application DR Choco Gestion ; aucun accès à l'administration. */
+    public const ROLE_CASHIER = 'cashier';
 
-    public const ROLES = [self::ROLE_OWNER, self::ROLE_MANAGER, self::ROLE_SELLER, self::ROLE_COURIER];
+    public const ROLES = [self::ROLE_OWNER, self::ROLE_MANAGER, self::ROLE_SELLER, self::ROLE_COURIER, self::ROLE_CASHIER];
 
     // Villes possibles pour un vendeur.
     public const CITIES = ShopCity::ALL;
@@ -95,8 +97,12 @@ class Admin implements UserInterface, PasswordAuthenticatedUserInterface
 
     public function getRoles(): array
     {
-        // Un livreur n'a pas ROLE_ADMIN : les routes /api/admin lui restent fermées (sauf celles de son compte)
-        return $this->role === self::ROLE_COURIER ? ['ROLE_COURIER'] : ['ROLE_' . strtoupper($this->role), 'ROLE_ADMIN'];
+        // Un livreur ou une caissière n'a pas ROLE_ADMIN : les routes /api/admin lui restent fermées (sauf celles de son compte)
+        return match ($this->role) {
+            self::ROLE_COURIER => ['ROLE_COURIER'],
+            self::ROLE_CASHIER => ['ROLE_CASHIER'],
+            default            => ['ROLE_' . strtoupper($this->role), 'ROLE_ADMIN'],
+        };
     }
 
     public function eraseCredentials(): void {}
@@ -111,6 +117,11 @@ class Admin implements UserInterface, PasswordAuthenticatedUserInterface
     public function isCourier(): bool
     {
         return $this->role === self::ROLE_COURIER;
+    }
+
+    public function isCashier(): bool
+    {
+        return $this->role === self::ROLE_CASHIER;
     }
 
     public function isSeller(): bool

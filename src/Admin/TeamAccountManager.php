@@ -25,6 +25,8 @@ use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
  *  - livreurs (01/12/2026) : rattachés à une ville, ils ne voient que les livraisons à domicile de leur ville ; s'ils
  *    changent de ville, sont désactivés ou supprimés, les livraisons qu'ils avaient prises sans être partis redeviennent
  *    libres pour les autres livreurs ;
+ *  - caissières (application Gestion, 21/12/2026) : rattachées à une ville, elles n'ont accès qu'à la caisse de
+ *    l'application Gestion. Jamais supprimées (leurs ventes gardent leur nom), seulement désactivées ;
  *  - administrateurs (Paramètres → Administrateurs, 01/12/2026) : propriétaires et gérants, sans ville. Tout super admin
  *    les gère, sauf son propre compte (« Mon compte ») ; il reste toujours au moins un propriétaire actif.
  * Désactivation, changement de mot de passe ou de rôle, suppression : toutes les sessions du compte sont coupées
@@ -37,7 +39,7 @@ final class TeamAccountManager
     public const PASSWORD_MIN_LENGTH = AdminPassword::MIN_LENGTH;
 
     /** Rôles rattachés à une ville. */
-    public const CITY_ROLES = [Admin::ROLE_SELLER, Admin::ROLE_COURIER];
+    public const CITY_ROLES = [Admin::ROLE_SELLER, Admin::ROLE_COURIER, Admin::ROLE_CASHIER];
     /** Rôles d'administration de la plateforme. */
     public const ADMIN_ROLES = [Admin::ROLE_OWNER, Admin::ROLE_MANAGER];
 
@@ -263,6 +265,7 @@ final class TeamAccountManager
         return match ($role) {
             Admin::ROLE_SELLER  => 'seller.' . $action,
             Admin::ROLE_COURIER => 'courier.' . $action,
+            Admin::ROLE_CASHIER => 'cashier.' . $action,
             default             => 'admin.' . $action,
         };
     }
@@ -289,6 +292,7 @@ final class TeamAccountManager
             $errors['name'] = match ($role) {
                 Admin::ROLE_SELLER  => 'Indiquez le nom complet du vendeur.',
                 Admin::ROLE_COURIER => 'Indiquez le nom complet du livreur.',
+                Admin::ROLE_CASHIER => 'Indiquez le nom complet de la caissière.',
                 default             => 'Indiquez le nom complet.',
             };
         } elseif (TextInput::length($name) > 120) {

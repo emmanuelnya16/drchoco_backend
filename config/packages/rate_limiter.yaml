@@ -97,6 +97,12 @@ framework:
             limit: 120
             interval: '1 minute'
 
+        # Application Gestion (21/12/2026) : « Vérifier un code », 30 recherches par minute et par compte.
+        gestion_verify:
+            policy: sliding_window
+            limit: 30
+            interval: '1 minute'
+
         # POST /admin/media : 60 images par 10 min et 300 par jour et par compte de l'équipe (quota Cloudinary).
         admin_media:
             policy: sliding_window

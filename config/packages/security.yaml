@@ -36,9 +36,10 @@ security:
             stateless: true
             security: false
 
-        # Espace d'administration et espace des livreurs (01/12/2026) : JWT de l'équipe (owner, manager, seller, courier).
+        # Espace d'administration, espace des livreurs (01/12/2026) et application Gestion (21/12/2026) : JWT de l'équipe
+        # (owner, manager, seller, courier, cashier).
         api_admin:
-            pattern: ^/api/(admin|courier)(/|$)
+            pattern: ^/api/(admin|courier|gestion)(/|$)
             stateless: true
             provider: admin_provider
             user_checker: App\Security\AccountStatusChecker
@@ -72,7 +73,11 @@ security:
         # Livreurs (01/12/2026) : leur espace, et de l'administration seulement leur compte (« Mon compte », mot de passe)
         # et l'abonnement de leur téléphone aux notifications
         - { path: ^/api/courier(/|$), roles: ROLE_COURIER }
-        - { path: ^/api/admin/(me|auth/password|push/subscribe|push/unsubscribe)$, roles: [ROLE_ADMIN, ROLE_COURIER] }
+        - { path: ^/api/admin/(me|auth/password|push/subscribe|push/unsubscribe)$, roles: [ROLE_ADMIN, ROLE_COURIER, ROLE_CASHIER] }
+        # Application Gestion (21/12/2026) : comptes des caissières réservés aux super admins ; caisse et vérification d'un
+        # code pour les caissières et les super admins (contrôle fin dans les contrôleurs)
+        - { path: ^/api/gestion/cashiers(/|$), roles: ROLE_SUPER_ADMIN }
+        - { path: ^/api/gestion(/|$), roles: [ROLE_CASHIER, ROLE_SUPER_ADMIN] }
         # Administration : gestion des vendeurs, des livreurs et des administrateurs réservée aux super admins (owner, manager)
         - { path: ^/api/admin/(sellers|couriers|admins)(/|$), roles: ROLE_SUPER_ADMIN }
         # Réglages, livraison (villes, agences) et pages : super admin seulement (P8)
