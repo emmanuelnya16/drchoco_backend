@@ -221,6 +221,19 @@ Réservé au super admin (propriétaire, gérant) ; un vendeur reçoit 403. Chaq
 - **Corps des requêtes** : 64 Ko (1 Mo pour les formulaires longs de l’administration), 120 écritures par minute et par membre de l’équipe, 60 par client.
 - Le mode développement refuse tout visiteur extérieur ; la production refuse de démarrer sans `APP_SECRET` solide.
 
+## Application Gestion (21/12/2026)
+
+Application installable `drchoco.com/gestion` (front : `vite.gestion.config.ts`, publiée dans `dist/gestion`). Même connexion que l’équipe (`POST /api/admin/auth/login`, cookie `drc_admin_refresh`) ; le pare-feu `api_admin` couvre `/api/gestion`. Détail des 21 routes : `docs/CONTRAT_API_GESTION.md` du front.
+
+- **Caissière** (rôle `cashier`, une ville, Yaoundé par défaut) : `ROLE_CASHIER` seulement, aucun accès à l’administration. Sa session dure jusqu’au prochain 4 h du matin, heure du Cameroun (`App\Gestion\CashierShift`), au lieu de 12 h : elle se connecte une fois en arrivant. Comptes créés par le gérant ou le propriétaire (`/api/gestion/cashiers`), jamais supprimés (désactivés).
+- **Caisse** : `POST /api/gestion/sales`, identifiant créé par l’appareil (une vente envoyée deux fois n’est comptée qu’une fois ; ventes faites hors connexion acceptées avec leur heure). Articles tapés à la main (nom, quantité, prix), espèces, Orange Money ou MTN MoMo. Annulation avec un motif : la caissière dans les 15 minutes, un super admin à tout moment. `GET /api/gestion/verify?code=` : référence de réservation, 6 derniers caractères du numéro de transaction ou téléphone du payeur (lecture seule, 30 recherches par minute).
+- **Fournisseurs et boutiques partenaires** (super admins) : fiches, marchandises avec échéances, versements (les échéances les plus anciennes d’abord ; avance seulement si elle est demandée), annulations avec motif. Tout est inscrit dans `gestion_events` (historique jamais effacé).
+- **Rapports** : `GET /api/gestion/reports?period=day|week|month|quarter|year&date=&city=` (périodes du calendrier, heure du Cameroun) ; historique `GET /api/gestion/events`.
+- **Rappel des échéances** : tâche `app:gestion:echeances`, toutes les heures ; elle n’envoie qu’une fois par jour, à partir de 7 h. Notification sur les appareils Gestion du gérant et du propriétaire (`/api/gestion/push/subscribe` ; `push_subscriptions.app = 'gestion'` : jamais mélangés avec les notifications de l’administration). `--dry-run` montre le message sans rien envoyer, `--force` renvoie le jour même.
+- **Rappel aux fournisseurs et partenaires eux-mêmes** : interface `App\Gestion\Reminder\ContactReminderChannel`, aucun moyen d’envoi branché. Pour l’e-mail, un SMS ou WhatsApp : une classe qui l’implémente et une ligne dans `config/services.yaml`.
+- Migrations `Version20261221100000` (ventes), `Version20261221110000` (fiches, marchandises, échéances, versements, historique), `Version20261221120000` (`push_subscriptions.app`).
+- Réglages modifiés : `config/packages/security.yaml` (pare-feu et accès) et `config/packages/rate_limiter.yaml` (`gestion_verify`).
+
 ## Production
 
 ### Réglages (`.env.local` sur le serveur, droits 600)
@@ -262,6 +275,7 @@ Remplacer `php` par le PHP de la version choisie (par exemple `/usr/local/bin/ea
 */5 * * * *  cd ~/dr_choco_back && php bin/console app:reservations:expire >/dev/null
 */15 * * * * cd ~/dr_choco_back && php bin/console app:reservations:remind >/dev/null
 17 * * * *   cd ~/dr_choco_back && php bin/console app:purge >/dev/null
+5 * * * *    cd ~/dr_choco_back && php bin/console app:gestion:echeances >/dev/null
 ```
 
 Les erreurs restent envoyées par e-mail (seule la sortie normale est supprimée).

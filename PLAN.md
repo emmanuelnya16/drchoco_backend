@@ -247,6 +247,18 @@ Reste avant l’ouverture : la mise en ligne elle-même (P10).
 - [x] Essai complet dans Chromium sur la vraie API (faux serveur Meta local) : 32/32
 - [ ] À faire à la mise en ligne : 3 secrets dans `.env.local` (dont `WHATSAPP_TOKEN`, obligatoire), migration, adresse de rappel dans la console Meta, publication de l'app Meta
 
+## Après P9 — Application Gestion (2026-12-21) ✅
+
+Demande du client : une application de gestion de la boutique, installable, à `drchoco.com/gestion`. Construite en 4 phases, enchaînées.
+
+- [x] **G1 — Caisse** (b2b674f) : rôle caissière (Yaoundé par défaut, session jusqu’à 4 h du matin), ventes à plusieurs articles tapés à la main, sans connexion avec envoi automatique (jamais deux fois), annulation avec motif, « Vérifier un code », comptes des caissières
+- [x] **G2 — Fournisseurs et boutiques partenaires** (a38b8f0) : fiches, marchandises et échéances, versements, reste à payer ou à recevoir, avances, annulations, historique de toutes les actions
+- [x] **G3 — Tableau de bord, rapports, historique** (af787cd) : jour, semaine, mois, trimestre et année du calendrier, par ville et par caissière, articles les plus vendus, comparaison avec la période précédente
+- [x] **G4 — Rappel des échéances** (ee691e5) : notification chaque matin à partir de 7 h au gérant et au propriétaire ; rappel aux fournisseurs et partenaires prêt à brancher (e-mail, SMS ou WhatsApp), rien n’est envoyé pour l’instant
+- [x] 21 routes `/api/gestion/…`, 3 migrations, 1 tâche planifiée (`app:gestion:echeances`, toutes les heures) ; serveur : 449 tests ; front : 823 tests ; essais de bout en bout sur la vraie API : G2 20/20, G3 24/24, G4 29/29
+- [ ] À faire à la mise en ligne : fichiers et migrations, tâche planifiée, première caissière ; essai sur un vrai iPhone ou iPad (installation, notifications)
+- [ ] Plus tard, si le client le demande : lien avec le catalogue en ligne et son stock, envoi réel des rappels aux fournisseurs, reçu, clôture de caisse, export
+
 ## Décisions prises
 
 | Date | Question | Décision |
