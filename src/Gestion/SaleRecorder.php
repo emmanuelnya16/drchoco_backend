@@ -50,6 +50,7 @@ final class SaleRecorder
         private readonly ManagerRegistry $registry,
         private readonly ClockInterface $clock,
         private readonly AuditLog $audit,
+        private readonly GestionJournal $journal,
     ) {}
 
     public function now(): \DateTimeImmutable
@@ -117,6 +118,8 @@ final class SaleRecorder
         }
         if ($cancelled !== null) {
             $this->audit->record('gestion.sale_cancelled', $cashier, ['sale' => $id, 'total' => $sale->getTotal(), 'offline' => true]);
+            $this->journalCancel($cashier, $sale);
+            $this->em->flush();
         }
 
         return ['sale' => $sale, 'created' => true];
@@ -150,6 +153,7 @@ final class SaleRecorder
             throw ApiException::validation(['reason' => 'Indiquez le motif de l’annulation (3 à 200 caractères).'], 'Indiquez le motif de l’annulation (3 à 200 caractères).');
         }
         $sale->cancel($actor, $reason, $this->now());
+        $this->journalCancel($actor, $sale);
         $this->em->flush();
         $this->audit->record('gestion.sale_cancelled', $actor, ['sale' => $sale->getId(), 'total' => $sale->getTotal()]);
 
@@ -157,6 +161,13 @@ final class SaleRecorder
     }
 
     // ── Interne ───────────────────────────────────────────────────────────
+
+    /** Historique de la Gestion : « Vente de 15 000 FCFA (14:05, Aïcha) annulée — motif : … ». */
+    private function journalCancel(Admin $actor, GestionSale $sale): void
+    {
+        $time = $sale->getSoldAt()->setTimezone(new \DateTimeZone(GestionPeriod::TIMEZONE))->format('d/m H:i');
+        $this->journal->record($actor, 'sale.cancelled', sprintf('Vente de %s annulée (%s, %s, %s) — motif : %s', GestionJournal::fcfa($sale->getTotal()), $time, $sale->getCashierName(), $sale->getShopCity(), (string) $sale->getCancelReason()), null, $sale->getTotal());
+    }
 
     /**
      * Vente déjà enregistrée sous cet identifiant : rendue telle quelle à son auteur. Une annulation faite sur l'appareil
@@ -175,6 +186,7 @@ final class SaleRecorder
             $cancelled = $this->offlineCancellation($offline, $sale->getDeviceSoldAt(), $errors);
             if ($cancelled !== null) {
                 $sale->cancel($cashier, $cancelled['reason'], $this->now());
+                $this->journalCancel($cashier, $sale);
                 $this->em->flush();
                 $this->audit->record('gestion.sale_cancelled', $cashier, ['sale' => $sale->getId(), 'total' => $sale->getTotal(), 'offline' => true]);
             }

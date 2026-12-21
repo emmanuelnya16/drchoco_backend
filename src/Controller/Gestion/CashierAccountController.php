@@ -10,7 +10,9 @@ use App\Api\ApiJson;
 use App\Api\JsonBody;
 use App\Catalog\ShopCity;
 use App\Entity\Admin;
+use App\Gestion\GestionJournal;
 use App\Repository\AdminRepository;
+use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\Routing\Attribute\Route;
@@ -26,6 +28,8 @@ final class CashierAccountController
         private readonly TeamAccountManager $manager,
         private readonly AdminRepository $admins,
         private readonly AdminNormalizer $normalizer,
+        private readonly GestionJournal $journal,
+        private readonly EntityManagerInterface $em,
     ) {}
 
     /** GET /api/gestion/cashiers → `{ cashiers: [AdminUser + lastLoginAt] }`. */
@@ -46,6 +50,8 @@ final class CashierAccountController
         $body = JsonBody::object($request);
         $body['city'] ??= ShopCity::YAOUNDE;
         $cashier = $this->manager->create($body, $admin, Admin::ROLE_CASHIER);
+        $this->journal->record($admin, 'cashier.created', sprintf('Compte de caissière créé : %s (%s)', $cashier->getName(), (string) $cashier->getCity()));
+        $this->em->flush();
 
         return ApiJson::noStore(['cashier' => $this->item($cashier)], 201);
     }
@@ -55,7 +61,16 @@ final class CashierAccountController
     public function update(string $id, Request $request, #[CurrentUser] Admin $admin): JsonResponse
     {
         $this->assertSuperAdmin($admin);
-        $cashier = $this->manager->update($this->find($id), JsonBody::object($request), $admin);
+        $body = JsonBody::object($request);
+        $wasActive = $this->find($id)->isActive();
+        $cashier = $this->manager->update($this->find($id), $body, $admin);
+        $this->journal->record($admin, 'cashier.updated', match (true) {
+            $wasActive && !$cashier->isActive() => sprintf('Compte de caissière désactivé : %s', $cashier->getName()),
+            !$wasActive && $cashier->isActive() => sprintf('Compte de caissière réactivé : %s', $cashier->getName()),
+            \is_string($body['password'] ?? null) => sprintf('Mot de passe de la caissière changé : %s', $cashier->getName()),
+            default => sprintf('Compte de caissière modifié : %s', $cashier->getName()),
+        });
+        $this->em->flush();
 
         return ApiJson::noStore(['cashier' => $this->item($cashier)]);
     }
