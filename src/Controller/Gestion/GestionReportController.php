@@ -25,7 +25,7 @@ final class GestionReportController
     /** Familles de l'historique : ventes annulées, fournisseurs et partenaires, comptes des caissières. */
     private const EVENT_TYPES = [
         'sales'    => ['sale.'],
-        'contacts' => ['contact.', 'debt.', 'payment.'],
+        'contacts' => ['contact.', 'debt.', 'payment.', 'dues.'],
         'team'     => ['cashier.'],
     ];
     private const EVENTS_PAGE = 30;

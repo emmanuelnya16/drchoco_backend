@@ -50,9 +50,11 @@ final class PushSubscriptions
      *
      * @param array<string, mixed> $body `{subscription:{endpoint, keys:{p256dh, auth}}, platform?, userAgent?, oldEndpoint?}`
      *
-     * @return int nombre d'appareils du compte
+     * @param ?string $app null (boutique, administration) ou PushSubscription::APP_GESTION (application Gestion)
+     *
+     * @return int nombre d'appareils du compte (pour cette application)
      */
-    public function subscribe(User|Admin $owner, array $body): int
+    public function subscribe(User|Admin $owner, array $body, ?string $app = null): int
     {
         $subscription = $body['subscription'] ?? null;
         $endpoint = \is_array($subscription) ? ($subscription['endpoint'] ?? null) : null;
@@ -88,9 +90,10 @@ final class PushSubscriptions
             $row->setOwner($owner); // un appareil = le dernier compte connecté dessus
         }
         $row->refresh($p256dh, $auth, $platform, $userAgent, $now);
+        $row->setApp($app);
         $this->em->flush();
 
-        return $this->capDevices($owner, $kind);
+        return $this->capDevices($owner, $kind, $app);
     }
 
     /** Retire l'appareil s'il appartient à ce compte (sinon rien : réponse identique). */
@@ -153,10 +156,10 @@ final class PushSubscriptions
     }
 
     /** Au-delà de 10 appareils, les moins récemment vus sont retirés. @return int appareils gardés */
-    private function capDevices(User|Admin $owner, string $kind): int
+    private function capDevices(User|Admin $owner, string $kind, ?string $app = null): int
     {
         $rows = $this->em->getRepository(PushSubscription::class)->findBy(
-            [$kind === PushSubscription::KIND_ADMIN ? 'admin' : 'user' => $owner],
+            [$kind === PushSubscription::KIND_ADMIN ? 'admin' : 'user' => $owner, 'app' => $app],
             ['lastSeenAt' => 'DESC', 'id' => 'DESC'],
         );
         foreach (\array_slice($rows, self::MAX_DEVICES) as $extra) {

@@ -17,6 +17,8 @@ class PushSubscription
 {
     public const KIND_USER = 'user';
     public const KIND_ADMIN = 'admin';
+    /** Appareil de l'application Gestion (/gestion/) : seules les notifications de la Gestion y vont (21/12/2026). */
+    public const APP_GESTION = 'gestion';
 
     #[ORM\Id]
     #[ORM\GeneratedValue]
@@ -73,6 +75,10 @@ class PushSubscription
 
     #[ORM\Column(type: 'smallint', nullable: true)]
     private ?int $lastStatus = null;
+
+    /** Application abonnée : vide pour la boutique et l'administration, « gestion » pour l'application Gestion. */
+    #[ORM\Column(type: 'string', length: 10, nullable: true)]
+    private ?string $app = null;
 
     public function __construct(User|Admin $owner, string $endpoint, \DateTimeImmutable $now)
     {
@@ -137,4 +143,12 @@ class PushSubscription
     public function getLastSuccessAt(): ?\DateTimeImmutable { return $this->lastSuccessAt; }
     public function getFailureCount(): int { return $this->failureCount; }
     public function getLastStatus(): ?int { return $this->lastStatus; }
+    public function getApp(): ?string { return $this->app; }
+
+    public function setApp(?string $app): static
+    {
+        $this->app = $app;
+
+        return $this;
+    }
 }

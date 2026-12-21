@@ -52,11 +52,54 @@ class PushQueue
         }
 
         return $this->insert(
-            'FROM push_subscriptions s INNER JOIN admins a ON a.id = s.admin_id WHERE s.owner_kind = ? AND a.is_active = 1 AND s.last_seen_at >= ? AND s.admin_id IN (' . implode(', ', $adminIds) . ')',
+            'FROM push_subscriptions s INNER JOIN admins a ON a.id = s.admin_id WHERE s.owner_kind = ? AND s.app IS NULL AND a.is_active = 1 AND s.last_seen_at >= ? AND s.admin_id IN (' . implode(', ', $adminIds) . ')',
             [PushSubscription::KIND_ADMIN, (new \DateTimeImmutable('@' . $this->clock->now()->getTimestamp()))->modify(sprintf('-%d days', self::ADMIN_DEVICE_IDLE_DAYS))->format('Y-m-d H:i:s')],
             $message,
             $reservationId,
         );
+    }
+
+    /**
+     * Appareils de l'application Gestion (/gestion/) de membres de l'équipe (comptes actifs) : jamais ceux de
+     * l'administration, qui ne reçoivent pas les notifications de la Gestion (et inversement, voir toAdmins).
+     *
+     * @param list<int> $adminIds
+     */
+    public function toGestion(array $adminIds, PushMessage $message): int
+    {
+        [$from, $params] = $this->gestionDevices($adminIds);
+
+        return $from === null ? 0 : $this->insert($from, $params, $message, null);
+    }
+
+    /**
+     * Nombre d'appareils qui recevraient un message de la Gestion (essai à blanc de app:gestion:echeances).
+     *
+     * @param list<int> $adminIds
+     */
+    public function countGestion(array $adminIds): int
+    {
+        [$from, $params] = $this->gestionDevices($adminIds);
+
+        return $from === null ? 0 : (int) $this->db->fetchOne('SELECT COUNT(*) ' . $from, $params);
+    }
+
+    /**
+     * @param list<int> $adminIds
+     *
+     * @return array{0: ?string, 1: list<string>}
+     */
+    private function gestionDevices(array $adminIds): array
+    {
+        $adminIds = array_values(array_unique(array_map('intval', $adminIds)));
+        if ($adminIds === []) {
+            return [null, []];
+        }
+
+        return [
+            'FROM push_subscriptions s INNER JOIN admins a ON a.id = s.admin_id WHERE s.owner_kind = ? AND s.app = ? AND a.is_active = 1 AND s.last_seen_at >= ? AND s.admin_id IN (' . implode(', ', $adminIds) . ')',
+            [PushSubscription::KIND_ADMIN, PushSubscription::APP_GESTION, (new \DateTimeImmutable('@' . $this->clock->now()->getTimestamp()))->modify(sprintf('-%d days', self::ADMIN_DEVICE_IDLE_DAYS))->format('Y-m-d H:i:s')],
+        ];
     }
 
     /** Des notifications ont été mises en file pendant cette requête. */

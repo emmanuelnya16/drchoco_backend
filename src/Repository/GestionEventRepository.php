@@ -43,4 +43,13 @@ class GestionEventRepository extends ServiceEntityRepository
 
         return $qb->getQuery()->getResult();
     }
+
+    /** Nombre d'actions de ce type depuis cet instant (ex. rappel des échéances déjà envoyé aujourd'hui). */
+    public function countSince(string $action, \DateTimeImmutable $since): int
+    {
+        return (int) $this->createQueryBuilder('e')->select('COUNT(e.id)')
+            ->where('e.action = :action')->andWhere('e.at >= :since')
+            ->setParameter('action', $action)->setParameter('since', $since)
+            ->getQuery()->getSingleScalarResult();
+    }
 }
