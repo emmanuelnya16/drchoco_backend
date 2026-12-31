@@ -2,6 +2,7 @@
 
 namespace App\Gestion;
 
+use App\Account\PhoneNumber;
 use App\Account\TextInput;
 use App\Api\ApiDate;
 use App\Api\ApiException;
@@ -26,7 +27,11 @@ use Psr\Clock\ClockInterface;
  *  - 1 à 50 lignes : nom de l'article (1 à 120 caractères), quantité (1 à 999), prix unitaire (1 à 10 000 000 FCFA) ;
  *  - mode de paiement : espèces, Orange Money ou MTN MoMo ;
  *  - une vente annulée sur l'appareil avant son envoi arrive avec `cancelled` { at, reason } : elle est gardée,
- *    annulée, avec son motif (rien ne disparaît sans trace).
+ *    annulée, avec son motif (rien ne disparaît sans trace) ;
+ *  - caissière du jour (`operatorName`, 2 à 60 caractères) : la personne qui tient la caisse sur ce compte ; facultative
+ *    pour les ventes envoyées par une application pas encore mise à jour ;
+ *  - téléphone du client (`customerPhone`), facultatif : numéro mobile camerounais, gardé au format +237… ;
+ *  - numéro de vente (« V-000123 ») donné à l'arrivée, à la suite du dernier.
  *
  * Annulation : la caissière, pour ses propres ventes, à tout moment ; motif (3 à 200 caractères) facultatif dans les
  * 15 minutes qui suivent la vente, obligatoire ensuite. L'administration consulte seulement : elle n'annule pas.
@@ -88,6 +93,8 @@ final class SaleRecorder
             $errors['paymentMethod'] = 'Choisissez le mode de paiement : espèces, Orange Money ou MTN MoMo.';
         }
         $lines = $this->lines($body['lines'] ?? null, $errors);
+        $operator = $this->operatorName($body['operatorName'] ?? null, $errors);
+        $customerPhone = $this->customerPhone($body['customerPhone'] ?? null, $errors);
         $cancelled = \array_key_exists('cancelled', $body) && $body['cancelled'] !== null
             ? $this->offlineCancellation($body['cancelled'], $deviceSoldAt, $errors)
             : null;
@@ -97,7 +104,9 @@ final class SaleRecorder
 
         $sale = (new GestionSale($id, $cashier, (string) $cashier->getCity(), $now))
             ->setTiming($soldAt, $deviceSoldAt, $skew)
-            ->setPaymentMethod((string) $payment);
+            ->setPaymentMethod((string) $payment)
+            ->setOperatorName($operator)
+            ->setCustomerPhone($customerPhone);
         foreach ($lines as $position => [$label, $quantity, $unitPrice]) {
             $sale->addLine(new GestionSaleLine($sale, $position, $label, ArticleLabel::key($label), $quantity, $unitPrice));
         }
@@ -118,6 +127,7 @@ final class SaleRecorder
 
             return ['sale' => $this->again($winner, $cashier, $body), 'created' => false];
         }
+        $this->assignNumber($sale);
         if ($cancelled !== null) {
             $this->audit->record('gestion.sale_cancelled', $cashier, ['sale' => $id, 'total' => $sale->getTotal(), 'offline' => true]);
             $this->journalCancel($cashier, $sale);
@@ -169,12 +179,77 @@ final class SaleRecorder
 
     // ── Interne ───────────────────────────────────────────────────────────
 
-    /** Historique de la Gestion : « Vente de 15 000 FCFA (14:05, Aïcha) annulée — motif : … ». */
+    /** Historique de la Gestion : « Vente V-000123 de 15 000 FCFA annulée (14:05, Awa, Yaoundé) — motif : … ». */
     private function journalCancel(Admin $actor, GestionSale $sale): void
     {
         $time = $sale->getSoldAt()->setTimezone(new \DateTimeZone(GestionPeriod::TIMEZONE))->format('d/m H:i');
         $reason = $sale->getCancelReason();
-        $this->journal->record($actor, 'sale.cancelled', sprintf('Vente de %s annulée (%s, %s, %s)', GestionJournal::fcfa($sale->getTotal()), $time, $sale->getCashierName(), $sale->getShopCity()) . ($reason !== null ? ' — motif : ' . $reason : ' — sans motif, dans les ' . self::CANCEL_WINDOW_MINUTES . ' minutes'), null, $sale->getTotal());
+        $number = $sale->getNumberLabel();
+        $this->journal->record($actor, 'sale.cancelled', sprintf('Vente %sde %s annulée (%s, %s, %s)', $number !== null ? $number . ' ' : '', GestionJournal::fcfa($sale->getTotal()), $time, $sale->getSellerName(), $sale->getShopCity()) . ($reason !== null ? ' — motif : ' . $reason : ' — sans motif, dans les ' . self::CANCEL_WINDOW_MINUTES . ' minutes'), null, $sale->getTotal());
+    }
+
+    /**
+     * Numéro de vente : le suivant du plus grand déjà donné, écrit en une seule requête juste après l'enregistrement.
+     * Deux ventes arrivées au même instant : l'index unique refuse la seconde, qui reprend le numéro suivant.
+     */
+    private function assignNumber(GestionSale $sale): void
+    {
+        $db = $this->em->getConnection();
+        for ($attempt = 1; $attempt <= 5; ++$attempt) {
+            try {
+                $db->executeStatement(
+                    'UPDATE gestion_sales SET number = (SELECT next_number FROM (SELECT COALESCE(MAX(number), 0) + 1 AS next_number FROM gestion_sales) AS t) WHERE id = ? AND number IS NULL',
+                    [$sale->getId()],
+                );
+                break;
+            } catch (UniqueConstraintViolationException) {
+                usleep(10_000 * $attempt);
+            }
+        }
+        $number = $db->fetchOne('SELECT number FROM gestion_sales WHERE id = ?', [$sale->getId()]);
+        if ($number !== false && $number !== null) {
+            $sale->setNumber((int) $number);
+            // Déjà écrit en base : Doctrine ne doit pas le réécrire
+            $this->em->getUnitOfWork()->setOriginalEntityProperty(spl_object_id($sale), 'number', (int) $number);
+        }
+    }
+
+    /**
+     * Caissière du jour : 2 à 60 caractères ; absente (application pas encore mise à jour) : null.
+     *
+     * @param array<string, string> $errors
+     */
+    private function operatorName(mixed $raw, array &$errors): ?string
+    {
+        $name = TextInput::clean($raw);
+        if ($name === null || $name === '') {
+            return null;
+        }
+        if (TextInput::length($name) < 2 || TextInput::length($name) > GestionSale::OPERATOR_MAX_LENGTH) {
+            $errors['operatorName'] = sprintf('Caissière du jour : 2 à %d caractères.', GestionSale::OPERATOR_MAX_LENGTH);
+
+            return null;
+        }
+
+        return $name;
+    }
+
+    /**
+     * Téléphone du client, facultatif : numéro mobile camerounais, gardé au format +237….
+     *
+     * @param array<string, string> $errors
+     */
+    private function customerPhone(mixed $raw, array &$errors): ?string
+    {
+        if ($raw === null || (\is_string($raw) && trim($raw) === '')) {
+            return null;
+        }
+        $phone = PhoneNumber::normalizeCameroonMobile($raw);
+        if ($phone === null) {
+            $errors['customerPhone'] = 'Téléphone du client invalide : un numéro mobile du Cameroun (9 chiffres, ex. 6 90 00 00 00).';
+        }
+
+        return $phone;
     }
 
     /**

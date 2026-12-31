@@ -10,7 +10,8 @@ use App\Tests\AdminReservationTestCase;
 /**
  * Application Gestion, phase 1 (21/12/2026) : comptes des caissières, session jusqu'à 4 h du matin, ventes de la caisse
  * (sans doublon, heure corrigée, annulation par la caissière : motif obligatoire après 15 minutes ; l'administration
- * consulte seulement), suggestions de noms, « Vérifier un code ».
+ * consulte seulement), suggestions de noms, « Vérifier un code ». 31/12/2026 : numéro de vente V-000123, caissière du
+ * jour, téléphone du client, « Vérifier » sur toute la plateforme (compte, commandes, achats en boutique).
  */
 final class CashSalesTest extends AdminReservationTestCase
 {
@@ -124,16 +125,17 @@ final class CashSalesTest extends AdminReservationTestCase
         self::assertSame(201, $this->httpStatus(), json_encode($data));
         self::assertSame([$id, 42000, 3, 'orange', 'Awa Caisse', 'Yaoundé', true], [$data['sale']['id'], $data['sale']['total'], $data['sale']['itemsCount'], $data['sale']['paymentMethod'], $data['sale']['cashier']['name'], $data['sale']['shopCity'], $data['sale']['canCancel']]);
         self::assertSame([['Chemise lin blanche', 2, 15000, 30000], ['Babouches cuir', 1, 12000, 12000]], array_map('array_values', $data['sale']['lines']));
+        self::assertSame(['V-000001', null, null], [$data['sale']['number'], $data['sale']['operatorName'], $data['sale']['customerPhone']]);
 
-        // Même vente renvoyée (réponse perdue) : rendue telle quelle, jamais comptée deux fois
+        // Même vente renvoyée (réponse perdue) : rendue telle quelle, même numéro, jamais comptée deux fois
         $again = $this->sale($awa['token'], ['id' => $id, 'paymentMethod' => 'orange']);
-        self::assertSame([200, $id], [$this->httpStatus(), $again['sale']['id']]);
+        self::assertSame([200, $id, 'V-000001'], [$this->httpStatus(), $again['sale']['id'], $again['sale']['number']]);
         self::assertSame(1, (int) $this->em()->getConnection()->fetchOne('SELECT COUNT(*) FROM gestion_sales'));
         $this->sale($ben['token'], ['id' => $id]);
         self::assertSame(409, $this->httpStatus());
 
-        $this->sale($ben['token'], ['paymentMethod' => 'cash', 'lines' => [['label' => 'Jean slim', 'quantity' => 1, 'unitPrice' => 9000]]]);
-        self::assertSame(201, $this->httpStatus());
+        $benSale = $this->sale($ben['token'], ['paymentMethod' => 'cash', 'lines' => [['label' => 'Jean slim', 'quantity' => 1, 'unitPrice' => 9000]]]);
+        self::assertSame([201, 'V-000002'], [$this->httpStatus(), $benSale['sale']['number']]);
 
         // Caissière : ses ventes seulement, jour par jour (filtre de caissière ignoré) ; administrateur : toutes, avec les totaux
         $mine = $this->adminApi('GET', '/api/gestion/sales?cashierId=' . $ben['id'], $awa['token']);
@@ -276,6 +278,60 @@ final class CashSalesTest extends AdminReservationTestCase
         self::assertCount(3, $this->adminApi('GET', '/api/gestion/articles', $owner)['articles']);
     }
 
+    public function testTheCashierOfTheDayTheCustomerPhoneAndTheSaleNumberAreKept(): void
+    {
+        $owner = $this->ownerToken();
+        $awa = $this->cashier($owner);
+        $didi = $this->cashier($owner, 'Didi Caisse', 'didi@caisse.cm', 'Douala');
+        $this->loginNamed(); // compte DR Choco de Junior Mbarga, +237690000001
+
+        $first = $this->sale($awa['token'], ['operatorName' => '  Aïcha  ', 'customerPhone' => '690 00 00 01']);
+        self::assertSame(201, $this->httpStatus(), json_encode($first));
+        self::assertSame(['V-000001', 'Aïcha', '+237690000001', 'Awa Caisse'], [$first['sale']['number'], $first['sale']['operatorName'], $first['sale']['customerPhone'], $first['sale']['cashier']['name']]);
+        $this->sale($awa['token'], ['operatorName' => 'Mireille', 'lines' => [['label' => 'Jean slim', 'quantity' => 1, 'unitPrice' => 9000]]]);
+        $this->sale($awa['token'], ['operatorName' => 'aïcha', 'lines' => [['label' => 'Ceinture', 'quantity' => 1, 'unitPrice' => 5000]]]);
+        $old = $this->sale($didi['token'], ['lines' => [['label' => 'Robe', 'quantity' => 1, 'unitPrice' => 3000]]]);
+        self::assertSame(['V-000004', null, null], [$old['sale']['number'], $old['sale']['operatorName'], $old['sale']['customerPhone']], 'ancienne application : ni caissière du jour ni téléphone');
+
+        foreach (['operatorName' => ['operatorName' => 'A'], 'customerPhone' => ['customerPhone' => '12345']] as $field => $override) {
+            $data = $this->sale($awa['token'], $override);
+            self::assertSame(422, $this->httpStatus(), $field . ' ' . json_encode($data));
+            self::assertArrayHasKey($field, $data['details']['fields'] ?? $data['details'] ?? [], $field . ' ' . json_encode($data));
+        }
+        self::assertSame(4, (int) $this->em()->getConnection()->fetchOne('SELECT COUNT(*) FROM gestion_sales'), 'ventes refusées : aucun numéro pris');
+
+        // « Par caissière » : par caissière du jour (sans tenir compte des majuscules), sinon par compte
+        $expected = [['Aïcha', 'Awa Caisse', 2, 47000], ['Mireille', 'Awa Caisse', 1, 9000], ['Didi Caisse', 'Didi Caisse', 1, 3000]];
+        $summary = $this->adminApi('GET', '/api/gestion/sales', $owner)['summary']['byCashier'];
+        self::assertSame($expected, array_map(fn (array $c) => [$c['name'], $c['account'], $c['count'], $c['total']], $summary));
+        $report = $this->adminApi('GET', '/api/gestion/reports?period=day', $owner);
+        self::assertSame(200, $this->httpStatus(), json_encode($report));
+        self::assertSame($expected, array_map(fn (array $c) => [$c['name'], $c['account'], $c['count'], $c['total']], $report['sales']['byCashier']));
+
+        // « Vérifier » : par le numéro de vente (avec ou sans « V- » et zéros), sur toute la plateforme
+        $byNumber = $this->adminApi('GET', '/api/gestion/verify?code=V-000004', $awa['token']);
+        self::assertSame(200, $this->httpStatus(), json_encode($byNumber));
+        self::assertSame([['sale'], ['V-000004'], 'Douala', 'Didi Caisse', [['label' => 'Robe', 'quantity' => 1]]], [$byNumber['kinds'], array_column($byNumber['sales'], 'number'), $byNumber['sales'][0]['shopCity'], $byNumber['sales'][0]['seller'], $byNumber['sales'][0]['lines']]);
+        self::assertSame(['V-000002'], array_column($this->adminApi('GET', '/api/gestion/verify?code=v2', $didi['token'])['sales'], 'number'));
+        $bare = $this->adminApi('GET', '/api/gestion/verify?code=001', $didi['token']);
+        self::assertSame([['ref', 'sale'], ['V-000001']], [$bare['kinds'], array_column($bare['sales'], 'number')], 'un numéro seul : commande et vente');
+
+        // … et par le téléphone du client : compte DR Choco et achats en boutique, téléphone masqué
+        $byPhone = $this->adminApi('GET', '/api/gestion/verify?code=' . urlencode('+237 690 00 00 01'), $didi['token']);
+        self::assertSame(['Junior M.', 0, ['V-000001'], ['phone'], 'Aïcha', '+2376****0001'], [$byPhone['account']['name'], $byPhone['account']['ordersCount'], array_column($byPhone['sales'], 'number'), $byPhone['sales'][0]['matchedBy'], $byPhone['sales'][0]['seller'], $byPhone['sales'][0]['customerPhone']]);
+
+        // Compte d'un client à la caisse : « Client inscrit : Junior M. »
+        $customer = $this->adminApi('GET', '/api/gestion/customers?phone=' . urlencode('6 90 00 00 01'), $awa['token']);
+        self::assertSame(200, $this->httpStatus(), json_encode($customer));
+        self::assertSame(['+237690000001', 'Junior M.', true], [$customer['phone'], $customer['account']['name'], $customer['account']['active']]);
+        self::assertNull($this->adminApi('GET', '/api/gestion/customers?phone=699999999', $awa['token'])['account']);
+        self::assertSame(200, $this->httpStatus());
+        $this->adminApi('GET', '/api/gestion/customers?phone=12', $awa['token']);
+        self::assertSame(422, $this->httpStatus());
+        $this->adminApi('GET', '/api/gestion/customers?phone=699999999', $owner);
+        self::assertSame(200, $this->httpStatus(), 'l’administration consulte aussi');
+    }
+
     public function testVerifyingACodeShowsTheReservationWithoutChangingIt(): void
     {
         $owner = $this->ownerToken();
@@ -301,9 +357,16 @@ final class CashSalesTest extends AdminReservationTestCase
         self::assertSame([$ref], array_column($this->adminApi('GET', '/api/gestion/verify?code=' . urlencode('670 00 00 02'), $awa['token'])['results'], 'ref'));
         self::assertSame([], $this->adminApi('GET', '/api/gestion/verify?code=Z99999', $awa['token'])['results']);
 
-        // Une caissière de Douala ne voit pas les réservations de Yaoundé ; l'administrateur, si
-        self::assertSame([], $this->adminApi('GET', '/api/gestion/verify?code=B09996', $didi['token'])['results']);
+        // Toute la plateforme : une caissière de Douala voit aussi les commandes de Yaoundé, comme l'administrateur
+        self::assertSame([$ref], array_column($this->adminApi('GET', '/api/gestion/verify?code=B09996', $didi['token'])['results'], 'ref'));
         self::assertCount(1, $this->adminApi('GET', '/api/gestion/verify?code=B09996', $owner)['results']);
+
+        // Par le téléphone du client : son compte DR Choco et ses commandes (celle-ci passée avec son compte)
+        $byPhone = $this->adminApi('GET', '/api/gestion/verify?code=' . urlencode('690 00 00 01'), $didi['token']);
+        self::assertSame([['phone'], 'Junior M.', '+2376****0001', true, 1], [$byPhone['kinds'], $byPhone['account']['name'], $byPhone['account']['phone'], $byPhone['account']['active'], $byPhone['account']['ordersCount']]);
+        self::assertSame([[$ref], []], [array_column($byPhone['results'], 'ref'), $byPhone['sales']]);
+        $nobody = $this->adminApi('GET', '/api/gestion/verify?code=699999999', $didi['token']);
+        self::assertSame([null, [], []], [$nobody['account'], $nobody['results'], $nobody['sales']]);
 
         // Rien n'a changé ; validé par l'administrateur : « Paiement validé »
         self::assertSame('pending_validation', $this->adminDetail($owner, $ref)['reservation']['status']);

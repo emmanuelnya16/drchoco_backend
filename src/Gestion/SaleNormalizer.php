@@ -19,10 +19,14 @@ final class SaleNormalizer
     {
         return [
             'id'            => $sale->getId(),
+            'number'        => $sale->getNumberLabel(),
             'soldAt'        => ApiDate::format($sale->getSoldAt()),
             'receivedAt'    => ApiDate::format($sale->getReceivedAt()),
             'shopCity'      => $sale->getShopCity(),
             'cashier'       => ['id' => $sale->getCashier() !== null ? (string) $sale->getCashier()->getId() : null, 'name' => $sale->getCashierName()],
+            // Caissière du jour (la personne qui tenait la caisse), null pour les ventes d'avant le 31/12/2026
+            'operatorName'  => $sale->getOperatorName(),
+            'customerPhone' => $sale->getCustomerPhone(),
             'paymentMethod' => $sale->getPaymentMethod(),
             'total'         => $sale->getTotal(),
             'itemsCount'    => $sale->getItemsCount(),
@@ -47,7 +51,8 @@ final class SaleNormalizer
     }
 
     /**
-     * Totaux d'une liste de ventes : ventes annulées comptées à part, jamais dans les montants.
+     * Totaux d'une liste de ventes : ventes annulées comptées à part, jamais dans les montants. « Par caissière » :
+     * par caissière du jour (sinon le nom du compte) ; `account` garde le nom du compte utilisé.
      *
      * @param list<GestionSale> $sales
      *
@@ -67,8 +72,9 @@ final class SaleNormalizer
             $total += $sale->getTotal();
             $items += $sale->getItemsCount();
             $byPayment[$sale->getPaymentMethod()] += $sale->getTotal();
-            $key = $sale->getCashier() !== null ? (string) $sale->getCashier()->getId() : 'x-' . $sale->getCashierName();
-            $byCashier[$key] ??= ['id' => $sale->getCashier() !== null ? (string) $sale->getCashier()->getId() : null, 'name' => $sale->getCashierName(), 'count' => 0, 'total' => 0];
+            $accountId = $sale->getCashier() !== null ? (string) $sale->getCashier()->getId() : null;
+            $key = ($accountId ?? 'x-' . $sale->getCashierName()) . '|' . mb_strtolower($sale->getSellerName());
+            $byCashier[$key] ??= ['id' => $accountId, 'name' => $sale->getSellerName(), 'account' => $sale->getCashierName(), 'count' => 0, 'total' => 0];
             ++$byCashier[$key]['count'];
             $byCashier[$key]['total'] += $sale->getTotal();
         }

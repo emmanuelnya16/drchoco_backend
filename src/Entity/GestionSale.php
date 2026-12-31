@@ -17,17 +17,23 @@ use Doctrine\ORM\Mapping as ORM;
  * - `soldAt` : heure de la vente, corrigée de l'écart entre l'horloge de l'appareil et celle du serveur ; l'heure lue
  *   sur l'appareil reste dans `deviceSoldAt`.
  * - Jamais effacée : une erreur s'annule, avec son motif et son auteur.
+ * - Numéro de vente (31/12/2026) : « V-000123 », donné par le serveur à l'arrivée (une vente faite hors connexion le
+ *   reçoit à son envoi) ; caissière du jour (la personne qui tient la caisse sur le compte) ; téléphone du client,
+ *   facultatif.
  */
 #[ORM\Entity(repositoryClass: GestionSaleRepository::class)]
 #[ORM\Table(name: 'gestion_sales')]
 #[ORM\Index(name: 'idx_gestion_sale_city_sold', columns: ['shop_city', 'sold_at'])]
 #[ORM\Index(name: 'idx_gestion_sale_cashier_sold', columns: ['cashier_id', 'sold_at'])]
+#[ORM\Index(name: 'idx_gestion_sale_customer_phone', columns: ['customer_phone'])]
+#[ORM\UniqueConstraint(name: 'uniq_gestion_sale_number', columns: ['number'])]
 class GestionSale
 {
     public const PAYMENT_CASH = 'cash';
     public const PAYMENT_ORANGE = 'orange';
     public const PAYMENT_MTN = 'mtn';
     public const PAYMENTS = [self::PAYMENT_CASH, self::PAYMENT_ORANGE, self::PAYMENT_MTN];
+    public const OPERATOR_MAX_LENGTH = 60;
 
     #[ORM\Id]
     #[ORM\Column(type: 'string', length: 36)]
@@ -43,6 +49,18 @@ class GestionSale
 
     #[ORM\Column(type: 'string', length: 60)]
     private string $shopCity;
+
+    /** Numéro de vente, donné à l'arrivée sur le serveur (« V-000123 »). */
+    #[ORM\Column(type: 'integer', nullable: true)]
+    private ?int $number = null;
+
+    /** Caissière du jour : la personne qui tient la caisse sur ce compte (vide pour les ventes d'avant le 31/12/2026). */
+    #[ORM\Column(type: 'string', length: 60, nullable: true)]
+    private ?string $operatorName = null;
+
+    /** Téléphone du client (+237…), facultatif. */
+    #[ORM\Column(type: 'string', length: 20, nullable: true)]
+    private ?string $customerPhone = null;
 
     #[ORM\Column(type: 'datetime_immutable')]
     private \DateTimeImmutable $soldAt;
@@ -100,6 +118,20 @@ class GestionSale
     public function getCashier(): ?Admin { return $this->cashier; }
     public function getCashierName(): string { return $this->cashierName; }
     public function getShopCity(): string { return $this->shopCity; }
+
+    public function getNumber(): ?int { return $this->number; }
+    public function setNumber(int $v): static { $this->number = $v; return $this; }
+    /** « V-000123 », ou null tant que le serveur n'a pas donné de numéro. */
+    public function getNumberLabel(): ?string { return $this->number !== null ? self::numberLabel($this->number) : null; }
+    public static function numberLabel(int $number): string { return sprintf('V-%06d', $number); }
+
+    public function getOperatorName(): ?string { return $this->operatorName; }
+    public function setOperatorName(?string $v): static { $this->operatorName = $v; return $this; }
+    /** Qui a encaissé : la caissière du jour, sinon le nom du compte. */
+    public function getSellerName(): string { return $this->operatorName ?? $this->cashierName; }
+
+    public function getCustomerPhone(): ?string { return $this->customerPhone; }
+    public function setCustomerPhone(?string $v): static { $this->customerPhone = $v; return $this; }
 
     public function getSoldAt(): \DateTimeImmutable { return $this->soldAt; }
     public function getDeviceSoldAt(): \DateTimeImmutable { return $this->deviceSoldAt; }

@@ -76,16 +76,18 @@ final class GestionReport
         }
         $cancelled = $this->db->fetchAssociative("SELECT COUNT(*) AS n, COALESCE(SUM(s.total), 0) AS t FROM gestion_sales s WHERE $where AND s.cancelled_at IS NOT NULL", $params);
 
+        // Par caissière du jour (la personne qui tenait la caisse), sinon par compte ; `account` : le compte utilisé
         $byCashier = array_map(static fn (array $row): array => [
-            'id'    => $row['cashier_id'] !== null ? (string) $row['cashier_id'] : null,
-            'name'  => (string) $row['name'],
-            'city'  => (string) $row['city'],
+            'id'      => $row['cashier_id'] !== null ? (string) $row['cashier_id'] : null,
+            'name'    => (string) $row['name'],
+            'account' => (string) $row['account'],
+            'city'    => (string) $row['city'],
             'count' => (int) $row['n'],
             'total' => (int) $row['t'],
         ], $this->db->fetchAllAssociative(
-            "SELECT s.cashier_id, MAX(s.cashier_name) AS name, MAX(s.shop_city) AS city, COUNT(*) AS n, SUM(s.total) AS t
+            "SELECT s.cashier_id, MAX(COALESCE(s.operator_name, s.cashier_name)) AS name, MAX(s.cashier_name) AS account, MAX(s.shop_city) AS city, COUNT(*) AS n, SUM(s.total) AS t
              FROM gestion_sales s WHERE $where AND s.cancelled_at IS NULL
-             GROUP BY s.cashier_id, CASE WHEN s.cashier_id IS NULL THEN s.cashier_name ELSE '' END
+             GROUP BY s.cashier_id, CASE WHEN s.cashier_id IS NULL THEN s.cashier_name ELSE '' END, LOWER(COALESCE(s.operator_name, s.cashier_name))
              ORDER BY t DESC, n DESC",
             $params,
         ));

@@ -5,28 +5,32 @@ namespace App\Gestion;
 use App\Account\PhoneNumber;
 use App\Api\ApiDate;
 use App\Api\ApiException;
-use App\Entity\Admin;
+use App\Entity\GestionSale;
 use App\Entity\Reservation;
 use App\Entity\ReservationProof;
+use App\Entity\User;
 use Doctrine\ORM\EntityManagerInterface;
 
 /**
- * « Vérifier un code » (application Gestion, 21/12/2026) : la caissière tape ce que le client lui montre et voit si le
- * système le connaît. Consultation seule : rien n'est validé ni modifié.
+ * « Vérifier » (application Gestion, 21/12/2026, élargi le 31/12/2026) : la caissière tape ce que le client lui montre
+ * et voit si le système le connaît. Consultation seule : rien n'est validé ni modifié.
  *
- * Codes reconnus :
- *  - référence de réservation : « RES-000124 », « res124 », ou seulement le numéro ;
+ * Codes reconnus, sur toute la plateforme (Yaoundé et Douala) :
+ *  - numéro de commande, c'est-à-dire de réservation : « RES-000124 », « res124 », ou seulement le numéro ;
+ *  - numéro de vente en boutique : « V-000123 », « v123 », ou seulement le numéro (cherché avec les réservations) ;
  *  - numéro de transaction Mobile Money : comparé par ses 6 derniers caractères (seuls gardés depuis le 10/12/2026) ;
- *  - téléphone : celui du payeur (preuve envoyée) ou du client de la réservation.
+ *  - téléphone : le compte DR Choco de la personne s'il existe, ses commandes en ligne (téléphone de la commande ou
+ *    compte), les preuves qu'elle a payées et ses achats en boutique (téléphone noté sur la vente).
  *
- * Une caissière ne voit que les réservations de la boutique de sa ville ; un super admin, toutes. 10 résultats au plus,
- * les plus récents d'abord. Ni capture, ni adresse : prénom, initiale du nom, téléphone masqué, montants, états.
+ * 10 résultats au plus par liste, les plus récents d'abord. Ni capture, ni adresse : prénom, initiale du nom,
+ * téléphone masqué, montants, états.
  */
 final class CodeLookup
 {
     private const MAX_RESULTS = 10;
     private const TRANSACTION_CODE_LENGTH = 6;
     private const SEPARATORS = [' ', '.', '-', '_', '/'];
+    private const UNRECOGNIZED = 'Code non reconnu : numéro de commande (RES-…), de vente (V-…), de transaction, ou téléphone.';
 
     /** Réservations dont le paiement (ou l'acompte) a été validé par la boutique. */
     private const PAID = [
@@ -60,51 +64,91 @@ final class CodeLookup
 
     public function __construct(private readonly EntityManagerInterface $em) {}
 
-    /** @return array{code: string, kinds: list<string>, results: list<array<string, mixed>>} */
-    public function search(Admin $viewer, mixed $raw): array
+    /**
+     * @return array{code: string, kinds: list<string>, account: array<string, mixed>|null, results: list<array<string, mixed>>, sales: list<array<string, mixed>>}
+     */
+    public function search(mixed $raw): array
     {
         $code = \is_string($raw) ? trim(mb_substr($raw, 0, 60)) : '';
         $compact = strtoupper(str_replace(self::SEPARATORS, '', $code));
-        if (\strlen($compact) < 3) {
+        // Un numéro (« V2 », « 12 ») est cherché tel quel, même court ; le reste demande 3 caractères au moins
+        if (\strlen($compact) < 3 && preg_match('/^(?:RES|V)?\d+$/', $compact) !== 1) {
             throw ApiException::validation(['code' => 'Tapez au moins 3 caractères.'], 'Tapez au moins 3 caractères.');
         }
 
         $matches = []; // id de réservation → ['reservation' => …, 'by' => [...], 'proofIds' => [...]]
+        $sales = [];   // id de vente → ['sale' => …, 'by' => [...]]
         $kinds = [];
+        $account = null;
 
         $ref = self::refOf($compact);
         if ($ref !== null) {
             $kinds[] = 'ref';
-            foreach ($this->reservations('r.ref = :ref', ['ref' => $ref], $viewer) as $r) {
+            foreach ($this->reservations('r.ref = :ref', ['ref' => $ref]) as $r) {
                 self::add($matches, $r, 'ref');
+            }
+        }
+        $saleNumber = self::saleNumberOf($compact);
+        if ($saleNumber !== null) {
+            $kinds[] = 'sale';
+            foreach ($this->sales('s.number = :number', ['number' => $saleNumber]) as $sale) {
+                self::addSale($sales, $sale, 'sale');
             }
         }
         $phone = PhoneNumber::normalizeCameroonMobile($code);
         if ($phone !== null) {
             $kinds[] = 'phone';
-            foreach ($this->reservations('r.customerPhone = :phone', ['phone' => $phone], $viewer) as $r) {
+            $user = $this->userByPhone($phone);
+            $account = $user !== null ? $this->account($user) : null;
+            $condition = $user !== null ? '(r.customerPhone = :phone OR r.user = :user)' : 'r.customerPhone = :phone';
+            foreach ($this->reservations($condition, $user !== null ? ['phone' => $phone, 'user' => $user] : ['phone' => $phone]) as $r) {
                 self::add($matches, $r, 'phone');
             }
-            foreach ($this->proofs('p.payerPhone = :phone', ['phone' => $phone], $viewer) as $proof) {
+            foreach ($this->proofs('p.payerPhone = :phone', ['phone' => $phone]) as $proof) {
                 self::add($matches, $proof->getReservation(), 'phone', $proof);
             }
-        } elseif (preg_match('/^[A-Z0-9]+$/', $compact) === 1 && \strlen($compact) >= self::TRANSACTION_CODE_LENGTH) {
+            foreach ($this->sales('s.customerPhone = :phone', ['phone' => $phone]) as $sale) {
+                self::addSale($sales, $sale, 'phone');
+            }
+        } elseif (preg_match('/^(?:RES|V)\d+$/', $compact) !== 1 // « RES-… » ou « V-… » : un numéro de commande ou de vente
+            && preg_match('/^[A-Z0-9]+$/', $compact) === 1 && \strlen($compact) >= self::TRANSACTION_CODE_LENGTH) {
             $kinds[] = 'transaction';
-            foreach ($this->proofsByTransactionEnd(substr($compact, -self::TRANSACTION_CODE_LENGTH), $viewer) as $proof) {
+            foreach ($this->proofsByTransactionEnd(substr($compact, -self::TRANSACTION_CODE_LENGTH)) as $proof) {
                 self::add($matches, $proof->getReservation(), 'transaction', $proof);
             }
         }
         if ($kinds === []) {
-            throw ApiException::validation(['code' => 'Code non reconnu : référence (RES-…), numéro de transaction ou téléphone.'], 'Code non reconnu : référence (RES-…), numéro de transaction ou téléphone.');
+            throw ApiException::validation(['code' => self::UNRECOGNIZED], self::UNRECOGNIZED);
         }
 
         usort($matches, static fn (array $a, array $b) => $b['reservation']->getCreatedAt() <=> $a['reservation']->getCreatedAt());
+        usort($sales, static fn (array $a, array $b) => [$b['sale']->getSoldAt(), $b['sale']->getId()] <=> [$a['sale']->getSoldAt(), $a['sale']->getId()]);
 
         return [
             'code'    => $code,
             'kinds'   => $kinds,
+            'account' => $account,
             'results' => array_map(fn (array $m) => $this->result($m['reservation'], $m['by'], $m['proofIds']), \array_slice(array_values($matches), 0, self::MAX_RESULTS)),
+            'sales'   => array_map(fn (array $m) => $this->saleResult($m['sale'], $m['by']), \array_slice(array_values($sales), 0, self::MAX_RESULTS)),
         ];
+    }
+
+    /**
+     * Compte DR Choco d'un téléphone (caisse : « Client inscrit : Junior M. »).
+     *
+     * @return array{phone: string, account: array<string, mixed>|null}
+     */
+    public function customer(mixed $raw): array
+    {
+        $phone = PhoneNumber::normalizeCameroonMobile($raw);
+        if ($phone === null) {
+            $message = 'Téléphone invalide : un numéro mobile du Cameroun (9 chiffres, ex. 6 90 00 00 00).';
+
+            throw ApiException::validation(['phone' => $message], $message);
+        }
+        $user = $this->userByPhone($phone);
+
+        return ['phone' => $phone, 'account' => $user !== null ? $this->account($user) : null];
     }
 
     /** « RES-000124 », « RES124 », « 124 » → « RES-000124 » ; sinon null. */
@@ -115,6 +159,47 @@ final class CodeLookup
         }
         // Un numéro seul de 6 chiffres peut aussi être la fin d'un numéro de transaction MTN : les deux sont cherchés
         return sprintf('RES-%06d', (int) $m[1]);
+    }
+
+    /** « V-000123 », « V123 », « 123 » → 123 ; sinon null. */
+    private static function saleNumberOf(string $compact): ?int
+    {
+        if (preg_match('/^V?0*(\d{1,6})$/', $compact, $m) !== 1 || (int) $m[1] === 0) {
+            return null;
+        }
+
+        return (int) $m[1];
+    }
+
+    private function userByPhone(string $phone): ?User
+    {
+        return $this->em->getRepository(User::class)->findOneBy(['phone' => $phone]);
+    }
+
+    /** @return array<string, mixed> */
+    private function account(User $user): array
+    {
+        $orders = (int) $this->em->createQueryBuilder()->select('COUNT(r.id)')->from(Reservation::class, 'r')
+            ->where('r.user = :user')->andWhere('r.ref IS NOT NULL')->setParameter('user', $user)
+            ->getQuery()->getSingleScalarResult();
+        $name = self::shortName((string) $user->getFirstName(), (string) $user->getLastName());
+
+        return [
+            'name'        => $name !== '' ? $name : 'Client sans nom',
+            'phone'       => PhoneNumber::mask($user->getPhone()),
+            'city'        => $user->getCity(),
+            'since'       => ApiDate::format($user->getCreatedAt()),
+            'active'      => $user->isActive(),
+            'ordersCount' => $orders,
+        ];
+    }
+
+    /** « Junior Mbarga » → « Junior M. » */
+    private static function shortName(string $firstName, string $lastName): string
+    {
+        $lastName = trim($lastName);
+
+        return trim(trim($firstName) . ($lastName !== '' ? ' ' . mb_strtoupper(mb_substr($lastName, 0, 1)) . '.' : ''));
     }
 
     /**
@@ -133,20 +218,29 @@ final class CodeLookup
     }
 
     /**
+     * @param array<string, array{sale: GestionSale, by: list<string>}> $sales
+     */
+    private static function addSale(array &$sales, GestionSale $sale, string $by): void
+    {
+        $id = (string) $sale->getId();
+        $sales[$id] ??= ['sale' => $sale, 'by' => []];
+        if (!\in_array($by, $sales[$id]['by'], true)) {
+            $sales[$id]['by'][] = $by;
+        }
+    }
+
+    /**
      * @param array<string, mixed> $params
      *
      * @return list<Reservation>
      */
-    private function reservations(string $condition, array $params, Admin $viewer): array
+    private function reservations(string $condition, array $params): array
     {
         $qb = $this->em->createQueryBuilder()->select('r')->from(Reservation::class, 'r')
             ->where($condition)->andWhere('r.ref IS NOT NULL')
             ->orderBy('r.createdAt', 'DESC')->setMaxResults(self::MAX_RESULTS);
         foreach ($params as $key => $value) {
             $qb->setParameter($key, $value);
-        }
-        if (!$viewer->isSuperAdmin()) {
-            $qb->andWhere('r.shopCity = :city')->setParameter('city', (string) $viewer->getCity());
         }
 
         return array_values($qb->getQuery()->getResult());
@@ -157,7 +251,7 @@ final class CodeLookup
      *
      * @return list<ReservationProof>
      */
-    private function proofs(string $condition, array $params, Admin $viewer): array
+    private function proofs(string $condition, array $params): array
     {
         $qb = $this->em->createQueryBuilder()->select('p', 'r')->from(ReservationProof::class, 'p')
             ->innerJoin('p.reservation', 'r')
@@ -166,33 +260,69 @@ final class CodeLookup
         foreach ($params as $key => $value) {
             $qb->setParameter($key, $value);
         }
-        if (!$viewer->isSuperAdmin()) {
-            $qb->andWhere('r.shopCity = :city')->setParameter('city', (string) $viewer->getCity());
+
+        return array_values($qb->getQuery()->getResult());
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     *
+     * @return list<GestionSale>
+     */
+    private function sales(string $condition, array $params): array
+    {
+        $qb = $this->em->createQueryBuilder()->select('s')->from(GestionSale::class, 's')
+            ->where($condition)->orderBy('s.soldAt', 'DESC')->addOrderBy('s.id', 'DESC')->setMaxResults(self::MAX_RESULTS);
+        foreach ($params as $key => $value) {
+            $qb->setParameter($key, $value);
         }
 
         return array_values($qb->getQuery()->getResult());
     }
 
     /** @return list<ReservationProof> */
-    private function proofsByTransactionEnd(string $end, Admin $viewer): array
+    private function proofsByTransactionEnd(string $end): array
     {
         $column = 'UPPER(p.transaction_id)';
         foreach (self::SEPARATORS as $separator) {
             $column = sprintf("REPLACE(%s, '%s', '')", $column, $separator);
         }
         $sql = 'SELECT p.id FROM reservation_proofs p INNER JOIN reservations r ON r.id = p.reservation_id
-                WHERE p.transaction_id IS NOT NULL AND r.ref IS NOT NULL AND RIGHT(' . $column . ', ?) = ?';
-        $params = [self::TRANSACTION_CODE_LENGTH, $end];
-        if (!$viewer->isSuperAdmin()) {
-            $sql .= ' AND r.shop_city = ?';
-            $params[] = (string) $viewer->getCity();
-        }
-        $ids = $this->em->getConnection()->fetchFirstColumn($sql . ' ORDER BY p.uploaded_at DESC LIMIT ' . (self::MAX_RESULTS * 3), $params);
+                WHERE p.transaction_id IS NOT NULL AND r.ref IS NOT NULL AND RIGHT(' . $column . ', ?) = ?
+                ORDER BY p.uploaded_at DESC LIMIT ' . (self::MAX_RESULTS * 3);
+        $ids = $this->em->getConnection()->fetchFirstColumn($sql, [self::TRANSACTION_CODE_LENGTH, $end]);
         if ($ids === []) {
             return [];
         }
 
-        return $this->proofs('p.id IN (:ids)', ['ids' => array_map('intval', $ids)], $viewer);
+        return $this->proofs('p.id IN (:ids)', ['ids' => array_map('intval', $ids)]);
+    }
+
+    /**
+     * @param list<string> $by
+     *
+     * @return array<string, mixed>
+     */
+    private function saleResult(GestionSale $sale, array $by): array
+    {
+        $phone = $sale->getCustomerPhone();
+
+        return [
+            'number'        => $sale->getNumberLabel(),
+            'matchedBy'     => $by,
+            'soldAt'        => ApiDate::format($sale->getSoldAt()),
+            'shopCity'      => $sale->getShopCity(),
+            'seller'        => $sale->getSellerName(),
+            'paymentMethod' => $sale->getPaymentMethod(),
+            'total'         => $sale->getTotal(),
+            'itemsCount'    => $sale->getItemsCount(),
+            'lines'         => array_map(static fn ($line) => [
+                'label'    => $line->getLabel(),
+                'quantity' => $line->getQuantity(),
+            ], $sale->getLines()),
+            'customerPhone' => $phone !== null ? PhoneNumber::mask($phone) : null,
+            'cancelled'     => $sale->isCancelled(),
+        ];
     }
 
     /**
@@ -212,7 +342,6 @@ final class CodeLookup
             \in_array($status, [Reservation::STATUS_EXPIRED, Reservation::STATUS_CANCELLED], true) => 'closed',
             default                                              => 'none',
         };
-        $lastName = trim($r->getCustomerLastName());
         $proofs = [];
         foreach ($r->getProofs() as $proof) {
             $tx = $proof->getTransactionId();
@@ -237,7 +366,7 @@ final class CodeLookup
             'statusLabel'   => self::STATUS_LABELS[$status] ?? $status,
             'payment'       => $payment,
             'shopCity'      => $r->getShopCity(),
-            'customer'      => trim($r->getCustomerFirstName() . ($lastName !== '' ? ' ' . mb_strtoupper(mb_substr($lastName, 0, 1)) . '.' : '')),
+            'customer'      => self::shortName($r->getCustomerFirstName(), $r->getCustomerLastName()),
             'customerPhone' => PhoneNumber::mask($r->getCustomerPhone()),
             'total'         => $r->getTotal(),
             'amountPaid'    => $r->getAmountPaid(),
