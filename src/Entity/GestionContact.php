@@ -15,10 +15,14 @@ use Doctrine\ORM\Mapping as ORM;
  * Jamais supprimée (ses marchandises et versements gardent leur fiche) : une fiche qui ne sert plus est archivée.
  * `remind` : le fournisseur ou le partenaire voudra un rappel avant ses échéances (e-mail, SMS ou WhatsApp, branché
  * plus tard) ; le gérant et le propriétaire sont prévenus dans l'application dans tous les cas.
+ *
+ * Espace en ligne (01/01/2027) : `portalPhone` est le numéro (mobile du Cameroun) avec lequel le fournisseur ou le
+ * partenaire se connecte sur drchoco.com/espace-pro (code WhatsApp, comme les clients). null : pas d'accès.
  */
 #[ORM\Entity(repositoryClass: GestionContactRepository::class)]
 #[ORM\Table(name: 'gestion_contacts')]
 #[ORM\Index(name: 'idx_gestion_contact_kind', columns: ['kind', 'is_active'])]
+#[ORM\Index(name: 'idx_gestion_contact_portal', columns: ['portal_phone'])]
 class GestionContact
 {
     public const KIND_SUPPLIER = 'supplier';
@@ -57,6 +61,15 @@ class GestionContact
     #[ORM\Column(type: 'datetime_immutable', nullable: true)]
     private ?\DateTimeImmutable $updatedAt = null;
 
+    #[ORM\Column(type: 'string', length: 20, nullable: true)]
+    private ?string $portalPhone = null;
+
+    #[ORM\Column(type: 'datetime_immutable', nullable: true)]
+    private ?\DateTimeImmutable $portalGrantedAt = null;
+
+    #[ORM\Column(type: 'string', length: 120, nullable: true)]
+    private ?string $portalGrantedByName = null;
+
     public function __construct(string $kind, string $name, \DateTimeImmutable $createdAt)
     {
         $this->kind = $kind;
@@ -82,4 +95,23 @@ class GestionContact
     public function getCreatedAt(): \DateTimeImmutable { return $this->createdAt; }
     public function getUpdatedAt(): ?\DateTimeImmutable { return $this->updatedAt; }
     public function touch(\DateTimeImmutable $at): void { $this->updatedAt = $at; }
+
+    public function getPortalPhone(): ?string { return $this->portalPhone; }
+    public function hasPortal(): bool { return $this->portalPhone !== null; }
+    public function getPortalGrantedAt(): ?\DateTimeImmutable { return $this->portalGrantedAt; }
+    public function getPortalGrantedByName(): ?string { return $this->portalGrantedByName; }
+
+    public function openPortal(string $phone, string $byName, \DateTimeImmutable $at): void
+    {
+        $this->portalPhone = $phone;
+        $this->portalGrantedAt = $at;
+        $this->portalGrantedByName = $byName;
+    }
+
+    public function closePortal(): void
+    {
+        $this->portalPhone = null;
+        $this->portalGrantedAt = null;
+        $this->portalGrantedByName = null;
+    }
 }

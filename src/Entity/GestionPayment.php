@@ -8,13 +8,27 @@ use Doctrine\ORM\Mapping as ORM;
 /**
  * Versement fait à un fournisseur, ou reçu d'une boutique partenaire (application Gestion, 21/12/2026). Il couvre les
  * marchandises de la fiche de la plus ancienne à la plus récente. Jamais effacé : une erreur s'annule, avec son motif.
+ *
+ * Espace en ligne (01/01/2027) :
+ *  - `origin` : `shop` (enregistré par la caissière) ou `contact` (envoyé par une boutique partenaire depuis son
+ *    espace, avec sa preuve : il ne compte qu'une fois confirmé par la caissière) ;
+ *  - confirmation (GestionConfirmable) : le fournisseur confirme « J'ai reçu », la caissière confirme ce qu'un
+ *    partenaire a envoyé ;
+ *  - reçu de versement numéroté (R-000001), créé quand l'argent est reconnu reçu ;
+ *  - photo de la preuve, gardée en privé (PrivateMediaStorage).
  */
 #[ORM\Entity(repositoryClass: GestionPaymentRepository::class)]
 #[ORM\Table(name: 'gestion_payments')]
 #[ORM\Index(name: 'idx_gestion_payment_contact', columns: ['contact_id', 'paid_on'])]
 #[ORM\Index(name: 'idx_gestion_payment_paid', columns: ['paid_on'])]
+#[ORM\UniqueConstraint(name: 'uniq_gestion_payment_receipt', columns: ['receipt_number'])]
 class GestionPayment
 {
+    use GestionConfirmable;
+
+    public const ORIGIN_SHOP = 'shop';
+    public const ORIGIN_CONTACT = 'contact';
+
     public const METHOD_CASH = 'cash';
     public const METHOD_ORANGE = 'orange';
     public const METHOD_MTN = 'mtn';
@@ -58,6 +72,21 @@ class GestionPayment
     #[ORM\Column(type: 'string', length: 200, nullable: true)]
     private ?string $cancelReason = null;
 
+    #[ORM\Column(type: 'string', length: 10, options: ['default' => 'shop'])]
+    private string $origin = self::ORIGIN_SHOP;
+
+    #[ORM\Column(type: 'string', length: 255, nullable: true)]
+    private ?string $proofPath = null;
+
+    #[ORM\Column(type: 'string', length: 40, nullable: true)]
+    private ?string $proofMime = null;
+
+    #[ORM\Column(type: 'integer', nullable: true)]
+    private ?int $receiptNumber = null;
+
+    #[ORM\Column(type: 'datetime_immutable', nullable: true)]
+    private ?\DateTimeImmutable $receiptIssuedAt = null;
+
     public function __construct(GestionContact $contact, int $amount, \DateTimeImmutable $paidOn, string $method, ?string $note, \DateTimeImmutable $createdAt, string $createdByName)
     {
         $this->contact = $contact;
@@ -87,5 +116,37 @@ class GestionPayment
         $this->cancelledAt = $at;
         $this->cancelledByName = $byName;
         $this->cancelReason = $reason;
+    }
+
+    public function getOrigin(): string { return $this->origin; }
+    public function isDeclaredByContact(): bool { return $this->origin === self::ORIGIN_CONTACT; }
+    public function markDeclaredByContact(): void { $this->origin = self::ORIGIN_CONTACT; }
+
+    /**
+     * Compte dans le reste dû : pas annulé, et, s'il a été envoyé par le partenaire, confirmé par la caissière. Un
+     * versement de DR Choco pas encore confirmé par le fournisseur compte (marqué « à confirmer »).
+     */
+    public function countsInAccount(): bool
+    {
+        return !$this->isCancelled() && (!$this->isDeclaredByContact() || $this->getConfirmation() === \App\Gestion\Portal\Confirmation::CONFIRMED);
+    }
+
+    public function getProofPath(): ?string { return $this->proofPath; }
+    public function getProofMime(): ?string { return $this->proofMime; }
+    public function hasProof(): bool { return $this->proofPath !== null; }
+
+    public function setProof(?string $path, ?string $mime): void
+    {
+        $this->proofPath = $path;
+        $this->proofMime = $mime;
+    }
+
+    public function getReceiptNumber(): ?int { return $this->receiptNumber; }
+    public function getReceiptIssuedAt(): ?\DateTimeImmutable { return $this->receiptIssuedAt; }
+
+    /** « R-000123 » */
+    public function getReceiptLabel(): ?string
+    {
+        return $this->receiptNumber !== null ? sprintf('R-%06d', $this->receiptNumber) : null;
     }
 }

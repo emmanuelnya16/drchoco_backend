@@ -130,7 +130,7 @@ final class SuppliersPartnersTest extends AdminReservationTestCase
 
         // Listes par sens, avec leurs totaux
         $suppliers = $this->adminApi('GET', '/api/gestion/contacts?kind=supplier', $cashier);
-        self::assertSame(['count' => 1, 'remaining' => 300_000, 'overdue' => 100_000, 'dueToday' => 0, 'next7Days' => 0, 'advance' => 0], $suppliers['totals']);
+        self::assertSame(['count' => 1, 'remaining' => 300_000, 'overdue' => 100_000, 'dueToday' => 0, 'next7Days' => 0, 'advance' => 0, 'toCheck' => 0, 'disputed' => 0, 'awaitingContact' => 0], $suppliers['totals']);
         $partners = $this->adminApi('GET', '/api/gestion/contacts?kind=partner', $cashier);
         self::assertSame([1, 90_000, 90_000], [$partners['totals']['count'], $partners['totals']['remaining'], $partners['totals']['dueToday']]);
         self::assertSame(['Boutique Mvog-Mbi'], array_column($partners['contacts'], 'name'));

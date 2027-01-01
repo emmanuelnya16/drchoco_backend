@@ -11,6 +11,8 @@ use App\Entity\GestionContact;
 use App\Entity\GestionDebt;
 use App\Entity\GestionInstallment;
 use App\Entity\GestionPayment;
+use App\Gestion\Portal\PortalNotifier;
+use App\Gestion\Portal\ReceiptNumbers;
 use App\Repository\GestionDebtRepository;
 use App\Repository\GestionPaymentRepository;
 use Doctrine\ORM\EntityManagerInterface;
@@ -30,6 +32,10 @@ use Psr\Clock\ClockInterface;
  *    facultative ; au-delà du reste dû, il faut le confirmer (`allowAdvance`) : une faute de frappe (2 000 000 au lieu
  *    de 200 000) ne passe pas sans le voir ;
  *  - annulation (marchandise ou versement) : motif de 3 à 200 caractères ; rien n'est jamais effacé.
+ *
+ * Espace en ligne (01/01/2027) : si la fiche a un accès, la marchandise est « à confirmer » par le fournisseur ou le
+ * partenaire, et un versement à un fournisseur aussi (« J'ai reçu ») ; il est prévenu sur son téléphone. Un versement
+ * reçu d'un partenaire a tout de suite son reçu numéroté.
  */
 final class ContactBook
 {
@@ -50,6 +56,8 @@ final class ContactBook
         private readonly GestionPaymentRepository $payments,
         private readonly GestionJournal $journal,
         private readonly ClockInterface $clock,
+        private readonly ReceiptNumbers $receipts,
+        private readonly PortalNotifier $portalNotifier,
     ) {}
 
     public function now(): \DateTimeImmutable
@@ -282,10 +290,24 @@ final class ContactBook
         foreach ($schedule as $position => [$due, $value]) {
             $debt->addInstallment(new GestionInstallment($debt, $due, $value, $position));
         }
+        if ($contact->hasPortal()) {
+            $debt->requestConfirmation($this->now());
+        }
         $this->em->persist($debt);
         $verb = $contact->isSupplier() ? 'prise chez' : 'donnée à';
         $this->journal->record($actor, 'debt.created', sprintf('Marchandise %s %s : %s (%s, %d échéance%s)', $verb, $contact->getName(), $label, GestionJournal::fcfa((int) $amount), \count($schedule), \count($schedule) > 1 ? 's' : ''), $contact->getId(), (int) $amount);
         $this->em->flush();
+        if ($debt->isAwaitingConfirmation()) {
+            $this->portalNotifier->toContact($contact, 'Marchandise à confirmer', sprintf(
+                '%s : %s, %s en %d échéance%s (première le %s). Vérifiez et confirmez dans votre espace DR Choco.',
+                $contact->isSupplier() ? 'DR Choco a noté la marchandise prise chez vous' : 'DR Choco a noté la marchandise qu’elle vous a donnée',
+                $label,
+                GestionJournal::fcfa((int) $amount),
+                \count($schedule),
+                \count($schedule) > 1 ? 's' : '',
+                $schedule[0][0]->format('d/m/Y'),
+            ));
+        }
 
         return $debt;
     }
@@ -307,6 +329,52 @@ final class ContactBook
     /** @param array<string, mixed> $body */
     public function addPayment(Admin $actor, GestionContact $contact, array $body): GestionPayment
     {
+        ['amount' => $amount, 'paidOn' => $paidOn, 'method' => $method, 'note' => $note] = $this->paymentFields($body);
+
+        $account = $this->accounts([$contact])[(int) $contact->getId()]['account'];
+        if ($amount > $account['remaining'] && ($body['allowAdvance'] ?? false) !== true) {
+            throw new ApiException(422, 'PAYMENT_EXCEEDS_REMAINING', sprintf(
+                'Ce versement (%s) dépasse le reste dû (%s). Vérifiez le montant, ou confirmez que c’est une avance.',
+                GestionJournal::fcfa($amount),
+                GestionJournal::fcfa($account['remaining']),
+            ), ['remaining' => $account['remaining']]);
+        }
+
+        $payment = new GestionPayment($contact, $amount, $paidOn, $method, $note, $this->now(), $actor->getName());
+        if ($contact->isSupplier() && $contact->hasPortal()) {
+            $payment->requestConfirmation($this->now());
+        }
+        $this->em->persist($payment);
+        $this->journal->record($actor, 'payment.created', sprintf(
+            $contact->isSupplier() ? 'Versement de %s à %s (%s)' : 'Versement de %s reçu de %s (%s)',
+            GestionJournal::fcfa($amount),
+            $contact->getName(),
+            self::METHOD_LABELS[$method],
+        ), $contact->getId(), $amount);
+        $this->em->flush();
+        if (!$contact->isSupplier()) {
+            $this->receipts->issue($payment, $this->now()); // DR Choco a reçu l'argent : le reçu part tout de suite
+        } elseif ($payment->isAwaitingConfirmation()) {
+            $this->portalNotifier->toContact($contact, 'Versement de DR Choco à confirmer', sprintf(
+                '%s par %s le %s. Confirmez dans votre espace DR Choco que vous l’avez reçu.',
+                GestionJournal::fcfa($amount),
+                self::METHOD_LABELS[$method],
+                $paidOn->format('d/m/Y'),
+            ));
+        }
+
+        return $payment;
+    }
+
+    /**
+     * Montant, jour, moyen et note d'un versement, contrôlés (caisse, et partenaire depuis son espace).
+     *
+     * @param array<string, mixed> $body
+     *
+     * @return array{amount: int, paidOn: \DateTimeImmutable, method: string, note: ?string}
+     */
+    public function paymentFields(array $body): array
+    {
         $errors = [];
         $amount = $this->amount($body['amount'] ?? null, 'amount', $errors);
         $paidOn = $this->day($body['paidOn'] ?? null, 'paidOn', $errors, 'Indiquez le jour du versement.');
@@ -325,26 +393,18 @@ final class ContactBook
             throw ApiException::validation($errors, (string) reset($errors));
         }
 
-        $account = $this->accounts([$contact])[(int) $contact->getId()]['account'];
-        if ($amount > $account['remaining'] && ($body['allowAdvance'] ?? false) !== true) {
-            throw new ApiException(422, 'PAYMENT_EXCEEDS_REMAINING', sprintf(
-                'Ce versement (%s) dépasse le reste dû (%s). Vérifiez le montant, ou confirmez que c’est une avance.',
-                GestionJournal::fcfa((int) $amount),
-                GestionJournal::fcfa($account['remaining']),
-            ), ['remaining' => $account['remaining']]);
+        return ['amount' => (int) $amount, 'paidOn' => $paidOn, 'method' => (string) $method, 'note' => $note === '' ? null : $note];
+    }
+
+    /** Motif d'une contestation ou d'un refus (3 à 300 caractères). */
+    public static function disputeNote(mixed $raw, string $message = 'Expliquez en quelques mots (3 à 300 caractères).'): string
+    {
+        $note = TextInput::clean($raw);
+        if ($note === null || TextInput::length($note) < Portal\Confirmation::NOTE_MIN || TextInput::length($note) > Portal\Confirmation::NOTE_MAX) {
+            throw ApiException::validation(['note' => $message], $message);
         }
 
-        $payment = new GestionPayment($contact, (int) $amount, $paidOn, (string) $method, $note === '' ? null : $note, $this->now(), $actor->getName());
-        $this->em->persist($payment);
-        $this->journal->record($actor, 'payment.created', sprintf(
-            $contact->isSupplier() ? 'Versement de %s à %s (%s)' : 'Versement de %s reçu de %s (%s)',
-            GestionJournal::fcfa((int) $amount),
-            $contact->getName(),
-            self::METHOD_LABELS[(string) $method],
-        ), $contact->getId(), (int) $amount);
-        $this->em->flush();
-
-        return $payment;
+        return $note;
     }
 
     public function cancelPayment(Admin $actor, GestionPayment $payment, mixed $reason): GestionPayment

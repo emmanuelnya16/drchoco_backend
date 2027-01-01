@@ -265,7 +265,7 @@ final class GestionReport
         }
         foreach ($this->db->fetchAllAssociative(
             'SELECT c.kind, COUNT(*) AS n, SUM(p.amount) AS t FROM gestion_payments p INNER JOIN gestion_contacts c ON c.id = p.contact_id
-             WHERE p.paid_on BETWEEN ? AND ? AND p.cancelled_at IS NULL GROUP BY c.kind',
+             WHERE p.paid_on BETWEEN ? AND ? AND p.cancelled_at IS NULL AND (p.origin = \'shop\' OR p.confirmation = \'confirmed\') GROUP BY c.kind',
             [$from, $to],
         ) as $row) {
             if (isset($report[$row['kind']])) {
@@ -304,7 +304,7 @@ final class GestionReport
             "SELECT * FROM (
                 SELECT 'payment' AS type, p.id, p.paid_on AS day, p.created_at, p.amount, p.method AS detail, c.id AS contact_id, c.name, c.kind
                 FROM gestion_payments p INNER JOIN gestion_contacts c ON c.id = p.contact_id
-                WHERE p.paid_on BETWEEN ? AND ? AND p.cancelled_at IS NULL
+                WHERE p.paid_on BETWEEN ? AND ? AND p.cancelled_at IS NULL AND (p.origin = 'shop' OR p.confirmation = 'confirmed')
                 UNION ALL
                 SELECT 'debt' AS type, d.id, d.taken_on AS day, d.created_at, d.amount, d.label AS detail, c.id AS contact_id, c.name, c.kind
                 FROM gestion_debts d INNER JOIN gestion_contacts c ON c.id = d.contact_id

@@ -3,6 +3,7 @@
 namespace App\Command;
 
 use App\Gestion\DueNotifier;
+use App\Gestion\Portal\ConfirmationReminder;
 use App\Push\PushSender;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
@@ -15,7 +16,8 @@ use Symfony\Component\Lock\LockFactory;
 /**
  * Tâche planifiée (cPanel, toutes les heures) : rappel des échéances des fournisseurs et des boutiques partenaires aux
  * caissières (application Gestion), au gérant et au propriétaire (administration). Un seul envoi par jour, à partir de
- * 7 h (heure du Cameroun).
+ * 7 h (heure du Cameroun). Et, à chaque passage entre 7 h et 20 h, un seul rappel au fournisseur ou partenaire qui n'a pas
+ * répondu depuis 3 jours à une confirmation (espace fournisseurs et partenaires, 01/01/2027).
  *
  *     php bin/console app:gestion:echeances            # passage normal
  *     php bin/console app:gestion:echeances --dry-run  # montre le message, n'envoie rien
@@ -28,6 +30,7 @@ final class GestionDuesCommand extends Command
         private readonly DueNotifier $notifier,
         private readonly LockFactory $locks,
         private readonly PushSender $push,
+        private readonly ConfirmationReminder $confirmations,
     ) {
         parent::__construct();
     }
@@ -51,6 +54,7 @@ final class GestionDuesCommand extends Command
         try {
             $dryRun = (bool) $input->getOption('dry-run');
             $result = $this->notifier->run((bool) $input->getOption('force'), $dryRun);
+            $confirm = $this->confirmations->run($dryRun);
         } finally {
             $lock->release();
         }
@@ -76,6 +80,16 @@ final class GestionDuesCommand extends Command
                 $remindersNote,
             )),
         };
+        if ($confirm['items'] > 0) {
+            $io->writeln(sprintf(
+                '%sConfirmations en attente depuis %d jours : %d élément(s), %d fournisseur(s) ou partenaire(s)%s.',
+                $dryRun ? '[essai, rien envoyé] ' : '',
+                \App\Gestion\Portal\Confirmation::REMIND_AFTER_DAYS,
+                $confirm['items'],
+                $confirm['contacts'],
+                !$dryRun ? sprintf(', rappel envoyé (%d appareil(s)%s)', $confirm['devices'], $confirm['devices'] > 0 ? sprintf(', %d notification(s) envoyée(s)', $this->push->sendDue(200, 40.0)['sent']) : '') : '',
+            ));
+        }
 
         return Command::SUCCESS;
     }

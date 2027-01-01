@@ -10,12 +10,15 @@ use Doctrine\ORM\Mapping as ORM;
 /**
  * Marchandise prise chez un fournisseur, ou donnée à une boutique partenaire (application Gestion, 21/12/2026) : un
  * montant dû, payable en une ou plusieurs échéances. Jamais effacée : une erreur s'annule, avec son motif.
+ * Espace en ligne (01/01/2027) : le fournisseur ou le partenaire confirme le montant et les échéances (GestionConfirmable).
  */
 #[ORM\Entity(repositoryClass: GestionDebtRepository::class)]
 #[ORM\Table(name: 'gestion_debts')]
 #[ORM\Index(name: 'idx_gestion_debt_contact', columns: ['contact_id', 'taken_on'])]
 class GestionDebt
 {
+    use GestionConfirmable;
+
     #[ORM\Id]
     #[ORM\GeneratedValue]
     #[ORM\Column(type: 'integer')]

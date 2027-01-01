@@ -11,6 +11,7 @@ use App\Entity\GestionDebt;
 use App\Entity\GestionPayment;
 use App\Gestion\ContactBook;
 use App\Gestion\ContactNormalizer;
+use App\Gestion\Portal\ContactView;
 use App\Repository\GestionContactRepository;
 use App\Repository\GestionDebtRepository;
 use App\Repository\GestionPaymentRepository;
@@ -31,6 +32,7 @@ final class GestionContactController
         private readonly GestionContactRepository $contacts,
         private readonly GestionDebtRepository $debts,
         private readonly GestionPaymentRepository $payments,
+        private readonly ContactView $view,
     ) {}
 
     /** GET /api/gestion/contacts?kind=supplier|partner → `{ contacts, totals }` */
@@ -45,10 +47,14 @@ final class GestionContactController
         $accounts = $this->book->accounts($this->contacts->ofKind($kind));
         $today = $this->book->today();
         $in7 = (new \DateTimeImmutable($today))->modify('+7 days')->format('Y-m-d');
-        $totals = ['count' => 0, 'remaining' => 0, 'overdue' => 0, 'dueToday' => 0, 'next7Days' => 0, 'advance' => 0];
+        $totals = ['count' => 0, 'remaining' => 0, 'overdue' => 0, 'dueToday' => 0, 'next7Days' => 0, 'advance' => 0, 'toCheck' => 0, 'disputed' => 0, 'awaitingContact' => 0];
         $rows = [];
-        foreach ($accounts as ['contact' => $contact, 'account' => $account]) {
-            $rows[] = ContactNormalizer::summary($contact, $account);
+        foreach ($accounts as ['contact' => $contact, 'debts' => $debts, 'payments' => $payments, 'account' => $account]) {
+            $row = ContactNormalizer::summary($contact, $account, $debts, $payments);
+            $rows[] = $row;
+            foreach (['toCheck', 'disputed', 'awaitingContact'] as $key) {
+                $totals[$key] += $row['confirmations'][$key];
+            }
             if (!$contact->isActive() && $account['remaining'] === 0) {
                 continue;
             }
@@ -107,15 +113,18 @@ final class GestionContactController
         return $this->detail($contact, 201);
     }
 
-    /** POST /api/gestion/contacts/{id}/payments — `{ amount, paidOn, method, note?, allowAdvance? }` */
+    /**
+     * POST /api/gestion/contacts/{id}/payments — `{ amount, paidOn, method, note?, allowAdvance? }` → 201 `{ contact, createdId }`
+     * (createdId : pour joindre ensuite la photo de la preuve, POST /api/gestion/payments/{createdId}/proof).
+     */
     #[Route('/gestion/contacts/{id}/payments', name: 'api_gestion_contacts_payment', methods: ['POST'])]
     public function addPayment(string $id, Request $request, #[CurrentUser] Admin $admin): JsonResponse
     {
         $this->assertCashier($admin);
         $contact = $this->findContact($id);
-        $this->book->addPayment($admin, $contact, JsonBody::object($request));
+        $payment = $this->book->addPayment($admin, $contact, JsonBody::object($request));
 
-        return $this->detail($contact, 201);
+        return $this->detail($contact, 201, ['createdId' => (string) $payment->getId()]);
     }
 
     /** POST /api/gestion/debts/{id}/cancel — `{ reason }` */
@@ -148,7 +157,8 @@ final class GestionContactController
 
     /**
      * GET /api/gestion/dues?days=7 → échéances non couvertes des fiches actives : `{ today, overdue, dueToday, upcoming }`
-     * (à venir : dans les `days` prochains jours, 1 à 60).
+     * (à venir : dans les `days` prochains jours, 1 à 60), et les confirmations qui attendent la caisse (01/01/2027) :
+     * `toConfirm` (versements envoyés par un partenaire, à vérifier) et `disputed` (contestés par le fournisseur ou partenaire).
      */
     #[Route('/gestion/dues', name: 'api_gestion_dues', methods: ['GET'])]
     public function dues(Request $request, #[CurrentUser] Admin $admin): JsonResponse
@@ -157,8 +167,24 @@ final class GestionContactController
         $days = max(1, min(60, (int) $request->query->get('days', '7')));
         $today = $this->book->today();
         $limit = (new \DateTimeImmutable($today))->modify("+$days days")->format('Y-m-d');
-        $result = ['today' => $today, 'overdue' => [], 'dueToday' => [], 'upcoming' => []];
-        foreach ($this->book->accounts($this->contacts->ofKind(null, withArchived: false)) as ['contact' => $contact, 'account' => $account]) {
+        $result = ['today' => $today, 'overdue' => [], 'dueToday' => [], 'upcoming' => [], 'toConfirm' => [], 'disputed' => []];
+        foreach ($this->book->accounts($this->contacts->ofKind(null, withArchived: false)) as ['contact' => $contact, 'debts' => $debts, 'payments' => $payments, 'account' => $account]) {
+            foreach ($debts as $debt) {
+                if (!$debt->isCancelled() && $debt->isDisputed()) {
+                    $result['disputed'][] = self::alert($contact, 'debt', (string) $debt->getId(), $debt->getAmount(), $debt->getLabel(), $debt->getDisputeNote(), $debt->getAnsweredAt());
+                }
+            }
+            foreach ($payments as $payment) {
+                if ($payment->isCancelled()) {
+                    continue;
+                }
+                $label = sprintf('Versement du %s (%s)', $payment->getPaidOn()->format('d/m/Y'), ContactBook::methodLabel($payment->getMethod()));
+                if ($payment->isDeclaredByContact() && $payment->isAwaitingConfirmation()) {
+                    $result['toConfirm'][] = self::alert($contact, 'payment', (string) $payment->getId(), $payment->getAmount(), $label, $payment->getNote(), $payment->getConfirmationRequestedAt());
+                } elseif (!$payment->isDeclaredByContact() && $payment->isDisputed()) {
+                    $result['disputed'][] = self::alert($contact, 'payment', (string) $payment->getId(), $payment->getAmount(), $label, $payment->getDisputeNote(), $payment->getAnsweredAt());
+                }
+            }
             foreach ($account['dues'] as $due) {
                 $row = ContactNormalizer::due($contact, $due);
                 if ($due['dueOn'] < $today) {
@@ -173,15 +199,31 @@ final class GestionContactController
         foreach (['overdue', 'dueToday', 'upcoming'] as $key) {
             usort($result[$key], static fn (array $a, array $b) => [$a['dueOn'], $a['contact']['name']] <=> [$b['dueOn'], $b['contact']['name']]);
         }
+        foreach (['toConfirm', 'disputed'] as $key) {
+            usort($result[$key], static fn (array $a, array $b) => [$a['at'], $a['id']] <=> [$b['at'], $b['id']]);
+        }
 
         return ApiJson::noStore($result);
     }
 
-    private function detail(GestionContact $contact, int $status = 200): JsonResponse
+    /** @param array<string, mixed> $extra */
+    private function detail(GestionContact $contact, int $status = 200, array $extra = []): JsonResponse
     {
-        ['debts' => $debts, 'payments' => $payments, 'account' => $account] = $this->book->accounts([$contact])[(int) $contact->getId()];
+        return ApiJson::noStore(['contact' => $this->view->staff($contact)] + $extra, $status);
+    }
 
-        return ApiJson::noStore(['contact' => ContactNormalizer::detail($contact, $debts, $payments, $account)], $status);
+    /** @return array<string, mixed> */
+    private static function alert(GestionContact $contact, string $type, string $id, int $amount, string $label, ?string $note, ?\DateTimeImmutable $at): array
+    {
+        return [
+            'contact' => ['id' => (string) $contact->getId(), 'name' => $contact->getName(), 'kind' => $contact->getKind()],
+            'type'    => $type,
+            'id'      => $id,
+            'amount'  => $amount,
+            'label'   => $label,
+            'note'    => $note,
+            'at'      => ContactBook::at($at),
+        ];
     }
 
     private function findContact(string $id): GestionContact

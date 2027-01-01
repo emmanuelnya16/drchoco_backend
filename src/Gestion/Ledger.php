@@ -11,7 +11,8 @@ use App\Entity\GestionPayment;
  * versé, le reste, les échéances en retard et la prochaine échéance.
  *
  * Règles :
- *  - les marchandises et versements annulés ne comptent pas ;
+ *  - les marchandises et versements annulés ne comptent pas, ni un versement envoyé par un partenaire tant que la
+ *    caissière ne l'a pas confirmé (GestionPayment::countsInAccount, 01/01/2027) ;
  *  - les versements couvrent les marchandises de la plus ancienne à la plus récente, puis, dans une marchandise, ses
  *    échéances dans l'ordre des dates ;
  *  - une échéance non couverte est « en retard » le lendemain de sa date (« aujourd'hui » le jour même) ;
@@ -42,7 +43,7 @@ final class Ledger
     {
         $active = array_values(array_filter($debts, static fn (GestionDebt $d) => !$d->isCancelled()));
         usort($active, static fn (GestionDebt $a, GestionDebt $b) => [$a->getTakenOn()->format('Y-m-d'), $a->getId() ?? PHP_INT_MAX] <=> [$b->getTakenOn()->format('Y-m-d'), $b->getId() ?? PHP_INT_MAX]);
-        $paid = array_sum(array_map(static fn (GestionPayment $p) => $p->isCancelled() ? 0 : $p->getAmount(), $payments));
+        $paid = array_sum(array_map(static fn (GestionPayment $p) => $p->countsInAccount() ? $p->getAmount() : 0, $payments));
         $totalDue = array_sum(array_map(static fn (GestionDebt $d) => $d->getAmount(), $active));
 
         $left = $paid;

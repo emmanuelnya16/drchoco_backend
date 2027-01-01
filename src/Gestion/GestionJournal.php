@@ -20,10 +20,11 @@ final class GestionJournal
         private readonly ClockInterface $clock,
     ) {}
 
-    public function record(?Admin $actor, string $action, string $label, ?int $contactId = null, ?int $amount = null): void
+    /** `$actorName` : auteur hors de l'équipe (fournisseur ou partenaire depuis son espace, 01/01/2027). */
+    public function record(?Admin $actor, string $action, string $label, ?int $contactId = null, ?int $amount = null, ?string $actorName = null): void
     {
         $now = \DateTimeImmutable::createFromInterface($this->clock->now())->setTimezone(new \DateTimeZone('UTC'));
-        $this->em->persist(new GestionEvent($now, $actor, $actor?->getName() ?? 'Système', $action, $label, $contactId, $amount));
+        $this->em->persist(new GestionEvent($now, $actor, $actor?->getName() ?? $actorName ?? 'Système', $action, $label, $contactId, $amount));
     }
 
     /** « 200 000 FCFA » */

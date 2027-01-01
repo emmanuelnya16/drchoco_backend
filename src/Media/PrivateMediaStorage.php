@@ -93,6 +93,12 @@ class PrivateMediaStorage
         return $this->signedUrl('api_private_proof', 'proof', $proofId, $now);
     }
 
+    /** Lien signé (absolu) vers la photo de la preuve d'un versement (Gestion : fournisseurs et partenaires, 01/01/2027). */
+    public function gestionProofUrl(int $paymentId, \DateTimeImmutable $now): string
+    {
+        return $this->signedUrl('api_private_gestion_proof', 'gestion-proof', $paymentId, $now);
+    }
+
     /** Lien signé (absolu) vers une photo du colis (P6). */
     public function packagePhotoUrl(int $photoId, \DateTimeImmutable $now): string
     {
