@@ -3,6 +3,7 @@
 namespace App\Tests\Api\Reservation;
 
 use App\Api\ApiDate;
+use App\Entity\Product;
 use App\Tests\ReservationTestCase;
 
 /**
@@ -207,6 +208,42 @@ final class ReservationCreateTest extends ReservationTestCase
             $this->reserve($token, $this->pickup(), $key);
             self::assertSame(422, $this->httpStatus(), $key);
         }
+    }
+
+    public function testThePhotoTheCustomerChoseGoesWithTheArticleOnlyIfItShowsThatColour(): void
+    {
+        // Une 4e photo sans couleur : valable pour toutes les couleurs de l'article.
+        $product = $this->em()->getRepository(Product::class)->find('prod-01');
+        self::assertInstanceOf(Product::class, $product);
+        $gallery = $product->getMediaGallery();
+        $gallery[] = ['url' => '/images/products/hoodie-barbele-detail.webp', 'alt' => 'Détail'];
+        $product->setMediaGallery($gallery);
+        $this->em()->flush();
+
+        $token = $this->loginNamed();
+        $data = $this->reserve($token, $this->pickup(override: ['items' => [
+            ['productId' => 'prod-01', 'variantId' => 'prod-01-noir-s', 'quantity' => 1, 'image' => '/images/products/hoodie-barbele-noir-3.webp'],
+            ['productId' => 'prod-01', 'variantId' => 'prod-01-noir-m', 'quantity' => 1, 'image' => '/images/products/hoodie-barbele-noir-2.webp'],
+            ['productId' => 'prod-01', 'variantId' => 'prod-01-noir-l', 'quantity' => 1, 'image' => 'https://ailleurs.example/photo.webp'],
+            ['productId' => 'prod-01', 'variantId' => 'prod-01-noir-xl', 'quantity' => 1, 'image' => '/images/products/hoodie-barbele-detail.webp'],
+        ]]));
+
+        self::assertSame(201, $this->httpStatus());
+        self::assertSame([
+            '/images/products/hoodie-barbele-noir-3.webp', // photo noire choisie : gardée
+            '/images/products/hoodie-barbele-noir-1.webp', // photo grise pour un article noir : 1re photo noire
+            '/images/products/hoodie-barbele-noir-1.webp', // adresse étrangère à l'article : ignorée
+            '/images/products/hoodie-barbele-detail.webp', // photo pour toutes les couleurs : gardée
+        ], array_column($data['items'], 'image'));
+        self::assertSame(
+            ['/images/products/hoodie-barbele-noir-3.webp', '/images/products/hoodie-barbele-noir-1.webp'],
+            $this->em()->getConnection()->fetchFirstColumn("SELECT image FROM reservation_items WHERE variant_id IN ('prod-01-noir-s', 'prod-01-noir-m') ORDER BY position"),
+        );
+
+        // Sans photo choisie (ancien front) : 1re photo de la couleur, comme avant.
+        $plain = $this->reserve($token, $this->pickup(variantId: 'prod-01-noir-s'));
+        self::assertSame(201, $this->httpStatus());
+        self::assertSame('/images/products/hoodie-barbele-noir-1.webp', $plain['items'][0]['image']);
     }
 
     public function testValidationMessages(): void

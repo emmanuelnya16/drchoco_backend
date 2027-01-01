@@ -69,7 +69,8 @@ class ReservationItem
     #[ORM\Column(type: 'string', length: 120, nullable: true)]
     private ?string $sellerName = null;
 
-    public function __construct(Reservation $reservation, int $position, ProductVariant $variant, int $quantity)
+    /** @param ?string $chosenImage photo que le client regardait (gardée seulement si c'est une photo de cet article dans cette couleur) */
+    public function __construct(Reservation $reservation, int $position, ProductVariant $variant, int $quantity, ?string $chosenImage = null)
     {
         $product = $variant->getProduct();
         $this->reservation = $reservation;
@@ -87,9 +88,21 @@ class ReservationItem
                 break;
             }
         }
-        // Photo de la couleur choisie, sinon la photo de couverture.
+        // Photo choisie par le client si elle montre cet article dans cette couleur (ou une photo valable pour toutes
+        // ses couleurs), sinon la 1re photo de la couleur, sinon la photo de couverture.
         $gallery = $product->getMediaGallery();
-        foreach ($gallery as $media) {
+        $colorCodes = array_column($product->getColors(), 'code');
+        if ($chosenImage !== null) {
+            foreach ($gallery as $media) {
+                $mediaColor = $media['colorCode'] ?? null;
+                $forAllColors = !\is_string($mediaColor) || $mediaColor === '' || !\in_array($mediaColor, $colorCodes, true);
+                if (($media['url'] ?? null) === $chosenImage && ($forAllColors || $mediaColor === $variant->getColorCode())) {
+                    $this->image = $chosenImage;
+                    break;
+                }
+            }
+        }
+        foreach ($this->image !== '' ? [] : $gallery as $media) {
             if (($media['colorCode'] ?? null) === $variant->getColorCode() && \is_string($media['url'] ?? null)) {
                 $this->image = $media['url'];
                 break;

@@ -138,7 +138,7 @@ final class ReservationCreator
     /**
      * @param array<string, mixed>                                  $body
      * @param array<string, mixed>                                  $plan
-     * @param array<string, array{variantId: string, quantity: int}> $lines
+     * @param array<string, array{variantId: string, quantity: int, image: ?string}> $lines
      * @param list<string>                                          $ids variantes, dans l'ordre de verrouillage
      * @param array<string, ProductVariant>                         $found
      *
@@ -214,7 +214,7 @@ final class ReservationCreator
     /**
      * Lignes du panier, fusionnées par variante.
      *
-     * @return array<string, array{variantId: string, quantity: int}>
+     * @return array<string, array{variantId: string, quantity: int, image: ?string}>
      */
     private function lines(mixed $items): array
     {
@@ -236,16 +236,22 @@ final class ReservationCreator
                 throw ApiException::validation(["items[$i].quantity" => 'Quantité invalide.'], 'Une quantité du panier est invalide.');
             }
             $id = (string) $variantId;
+            // Photo que le client regardait en ajoutant l'article (facultative) : vérifiée par ReservationItem, qui ne
+            // garde qu'une photo de cet article dans cette couleur.
+            $image = \is_array($entry) && \is_string($entry['image'] ?? null) && $entry['image'] !== '' && \strlen($entry['image']) <= 500
+                ? $entry['image']
+                : null;
             $lines[$id] = [
                 'variantId' => $id,
                 'quantity'  => min(self::MAX_QUANTITY, ($lines[$id]['quantity'] ?? 0) + $quantity),
+                'image'     => $lines[$id]['image'] ?? $image,
             ];
         }
 
         return $lines;
     }
 
-    /** @param array<string, array{variantId: string, quantity: int}> $lines */
+    /** @param array<string, array{variantId: string, quantity: int, image: ?string}> $lines */
     private function assertReasonable(array $lines): void
     {
         $quantities = array_column($lines, 'quantity');
@@ -262,7 +268,7 @@ final class ReservationCreator
     /**
      * Réservations ouvertes du client (ni payées, ni terminées, ni échues) et leurs pièces.
      *
-     * @param array<string, array{variantId: string, quantity: int}> $lines
+     * @param array<string, array{variantId: string, quantity: int, image: ?string}> $lines
      */
     private function assertWithinOpenLimits(User $user, array $lines, \DateTimeImmutable $now): void
     {
@@ -321,7 +327,7 @@ final class ReservationCreator
     /**
      * Montants de la réservation (prix et frais actuels, jamais ceux du front).
      *
-     * @param array<string, array{variantId: string, quantity: int}> $lines
+     * @param array<string, array{variantId: string, quantity: int, image: ?string}> $lines
      * @param array<string, ProductVariant>                        $found
      *
      * @return array{subtotal: int, deliveryFee: int, feePayment: string, coinsUsed: int, coinsDiscount: int, total: int}
@@ -354,7 +360,7 @@ final class ReservationCreator
      *
      * @param array<string, mixed>                                                                 $body
      * @param array{subtotal: int, deliveryFee: int, feePayment: string, coinsUsed: int, coinsDiscount: int, total: int} $amounts
-     * @param array<string, array{variantId: string, quantity: int}>                               $lines
+     * @param array<string, array{variantId: string, quantity: int, image: ?string}>                               $lines
      * @param array<string, ProductVariant>                                                        $found
      */
     private function assertExpectedTotal(array $body, array $amounts, array $lines, array $found): void
@@ -394,7 +400,7 @@ final class ReservationCreator
     /**
      * Ville de boutique des articles (une seule). Articles inconnus ou retirés : traités ensuite (409).
      *
-     * @param array<string, array{variantId: string, quantity: int}> $lines
+     * @param array<string, array{variantId: string, quantity: int, image: ?string}> $lines
      * @param array<string, ProductVariant>                        $found
      */
     private function shopCity(array $lines, array $found): string
@@ -564,7 +570,7 @@ final class ReservationCreator
     /**
      * @param array<string, mixed>                                  $body
      * @param array<string, mixed>                                  $plan
-     * @param array<string, array{variantId: string, quantity: int}> $lines
+     * @param array<string, array{variantId: string, quantity: int, image: ?string}> $lines
      * @param array<string, ProductVariant>                         $found
      */
     private function build(User $user, array $body, array $plan, array $lines, array $found, string $shopCity, string $key, string $hash, \DateTimeImmutable $now): Reservation
@@ -618,7 +624,7 @@ final class ReservationCreator
 
         $position = 0;
         foreach ($lines as $id => $line) {
-            $reservation->addItem(new ReservationItem($reservation, $position++, $found[$id], $line['quantity']));
+            $reservation->addItem(new ReservationItem($reservation, $position++, $found[$id], $line['quantity'], $line['image']));
         }
         $reservation->setAmounts(
             $plan['amounts']['subtotal'],
@@ -645,7 +651,7 @@ final class ReservationCreator
     /**
      * 409 STOCK_CONFLICT avec toutes les lignes au format de /cart/validate (le front met son panier à jour).
      *
-     * @param array<string, array{variantId: string, quantity: int}> $lines
+     * @param array<string, array{variantId: string, quantity: int, image: ?string}> $lines
      * @param array<string, ProductVariant>                         $found
      * @param array<string, int>|null                               $stocks stock relu en base
      */
