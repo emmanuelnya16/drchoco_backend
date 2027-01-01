@@ -38,6 +38,8 @@ final class ProductEditor
     public const MAX_PHOTOS = 20;
     public const MAX_STOCK = 99999;
     public const MAX_PRICE = 10_000_000;
+    /** Longueur d'une adresse tirée du nom, avant un éventuel « -2 » (limite de la colonne : 120). */
+    private const AUTO_SLUG_MAX = 110;
 
     private const SIZE_GUIDE_TYPES = ['clothing', 'footwear', 'one-size'];
 
@@ -73,6 +75,10 @@ final class ProductEditor
         $errors = [];
         $values = $this->resolve($body, null, $errors);
         $this->throwIfInvalid($errors);
+        if ($values['autoSlug']) {
+            // Adresse tirée du nom (le formulaire ne la montre plus) : « -2 », « -3 »… si elle est déjà prise.
+            $values['slug'] = $this->freeSlug($values['slug']);
+        }
         $this->assertSlugFree($values['slug'], null);
 
         $product = new Product(CatalogInput::newId('prod'), $values['slug'], $values['name'], $values['category'], ShopCity::YAOUNDE);
@@ -299,9 +305,17 @@ final class ProductEditor
         $values['name'] = (string) $name;
 
         $slug = $has('slug') ? CatalogInput::text($body['slug']) : $current?->getSlug();
+        $autoSlug = false;
         if (($slug === null || $slug === '') && $name !== null) {
             $slug = CatalogInput::slugify($name);
+            // Création sans adresse : elle est tirée du nom, raccourcie et rendue unique (jamais d'erreur sur un champ caché).
+            if ($current === null) {
+                $autoSlug = true;
+                $slug = trim(substr($slug, 0, self::AUTO_SLUG_MAX), '-');
+                $slug = $slug !== '' ? $slug : 'article';
+            }
         }
+        $values['autoSlug'] = $autoSlug;
         $slug = mb_strtolower((string) $slug);
         if ($slug === '' || preg_match(CatalogInput::SLUG_PATTERN, $slug) !== 1 || \strlen($slug) > 120) {
             $errors['slug'] = 'Le slug URL doit contenir des lettres minuscules, des chiffres et des tirets (120 caractères au plus).';
@@ -776,6 +790,28 @@ final class ProductEditor
             'headers' => $cells($raw['headers'] ?? [], 10),
             'rows'    => $rows,
         ];
+    }
+
+    /**
+     * Première adresse libre : « hoodie-barbele », sinon « hoodie-barbele-2 », « -3 »…
+     * Deux créations au même moment restent départagées par l'index unique (409 DUPLICATE_SLUG, rare).
+     */
+    private function freeSlug(string $base): string
+    {
+        $taken = array_flip(array_map('strval', $this->em->getConnection()->fetchFirstColumn(
+            'SELECT slug FROM products WHERE slug = ? OR slug LIKE ?',
+            [$base, $base . '-%'],
+        )));
+        if (!isset($taken[$base])) {
+            return $base;
+        }
+        for ($n = 2; $n < 1000; ++$n) {
+            if (!isset($taken[$base . '-' . $n])) {
+                return $base . '-' . $n;
+            }
+        }
+
+        return $base . '-' . bin2hex(random_bytes(3));
     }
 
     private function assertSlugFree(string $slug, ?Product $except): void

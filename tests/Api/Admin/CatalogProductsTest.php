@@ -203,6 +203,44 @@ final class CatalogProductsTest extends AdminTestCase
         self::assertSame('Un article utilise déjà le slug « hoodie-atelier-test ».', $data['message']);
     }
 
+    /** Formulaire simplifié (01/01/2027) : plus de champ d'adresse, le serveur la tire du nom et la rend unique. */
+    public function testCreateWithoutAddressTakesTheNameAndMakesItUnique(): void
+    {
+        $token = $this->owner();
+        $create = function (array $override) use ($token): array {
+            $body = $this->payload($override);
+            if (!\array_key_exists('slug', $override)) {
+                unset($body['slug']);
+            }
+            $data = $this->api('POST', '/api/admin/products', $token, $body);
+            self::assertSame(201, $this->httpStatus(), json_encode($data, \JSON_UNESCAPED_UNICODE) ?: '');
+
+            return $data['product'];
+        };
+
+        self::assertSame('hoodie-barbele', $create(['name' => 'Hoodie Barbelé'])['slug']);
+        self::assertSame('hoodie-barbele-2', $create(['name' => 'Hoodie  barbelé'])['slug'], 'même nom : « -2 » au lieu d’une erreur');
+        self::assertSame('hoodie-barbele-3', $create(['name' => 'HOODIE BARBELÉ', 'slug' => ''])['slug'], 'adresse vide : comme absente');
+        self::assertArrayNotHasKey('autoSlug', $create(['name' => 'Hoodie Barbelé Édition'])); // jamais renvoyé
+
+        $long = $create(['name' => str_repeat('Babouche cuir ', 11)])['slug'];
+        self::assertLessThanOrEqual(110, \strlen($long));
+        self::assertStringStartsWith('babouche-cuir-babouche-cuir', $long);
+        self::assertStringEndsNotWith('-', $long);
+        self::assertSame('article', $create(['name' => '★ ★ ★'])['slug'], 'aucune lettre : adresse « article »');
+        self::assertSame('article-2', $create(['name' => 'بابوش'])['slug']);
+
+        // Renommer ne change pas l'adresse : les liens déjà partagés restent bons.
+        $product = $create(['name' => 'Sneaker Monolithe Test']);
+        $updated = $this->api('PATCH', '/api/admin/products/' . $product['id'], $token, ['name' => 'Sneaker Monolithe Édition 2'])['product'];
+        self::assertSame(['Sneaker Monolithe Édition 2', 'sneaker-monolithe-test'], [$updated['name'], $updated['slug']]);
+
+        // Adresse choisie explicitement : toujours refusée si elle est prise (aucun suffixe ajouté en douce).
+        $data = $this->api('POST', '/api/admin/products', $token, $this->payload(['name' => 'Autre', 'slug' => 'hoodie-barbele']));
+        self::assertSame(409, $this->httpStatus());
+        self::assertSame('DUPLICATE_SLUG', $data['code']);
+    }
+
     public function testSellerCreatesInTheirCityAndOwnsTheProduct(): void
     {
         $seller = $this->account(Admin::ROLE_SELLER, 'vendeur@drchoco.cm', 'Yaoundé');

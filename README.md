@@ -131,6 +131,7 @@ Trois rôles : **owner** (propriétaire) et **manager** (gérant) sont super adm
 - Articles : création, modification, stock rapide et suppression depuis l’écran « Catalogue ». Un vendeur gère ses articles et ceux de sa ville sans vendeur ; ce qu’il crée lui est rattaché, dans sa ville. Le super admin choisit la ville (et peut rattacher un vendeur).
 - Les variantes (couleur × taille) gardent leur identifiant d’un enregistrement à l’autre : paniers et réservations restent valables.
 - Supprimer un article le retire de la vente partout (site, looks, recherche) ; son historique est gardé et son adresse redevient libre.
+- Publication simplifiée (01/01/2027) : `POST /api/admin/products` accepte un article sans `slug` ; l’adresse est tirée du nom et rendue unique (« -2 », « -3 »…). Un `slug` donné explicitement et déjà pris reste refusé (409). Renommer un article ne change jamais son adresse.
 - Catégories, sous-catégories et looks : écran « Looks & Catégories ». Retirer une sous-catégorie laisse ses articles dans la catégorie.
 - Photos d’articles, de catégories et de looks : seulement celles importées sur Cloudinary, ou un chemin du site (`/images/…`).
 - Images : `POST /api/admin/media` (JPEG, PNG ou WebP, 5 Mo au plus ; 60 en 10 min et 300 par jour et par compte) les envoie sur Cloudinary, dossiers `drchoco/products`, `drchoco/categories`, `drchoco/looks`. Le front y envoie les photos choisies dans l’administration. Sur l’hébergement, `upload_max_filesize` et `post_max_size` (PHP) doivent dépasser 5 Mo.
